@@ -1,5 +1,5 @@
 import { useState, Children, cloneElement, isValidElement } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Switch, SafeAreaView, ScrollView, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Switch, SafeAreaView, ScrollView, ActivityIndicator, TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { registerStrings, useTranslation } from '../lib/strings';
@@ -13,6 +13,8 @@ import { requestSettingsAction } from '../lib/settingsActions';
 import FeedbackButton from '../components/FeedbackButton';
 import LocationPickerModal, { formatLocationPreference } from '../components/LocationPickerModal';
 import { useLocationPreference } from '../lib/locationPreference';
+import { useExclusions } from '../lib/exclusions';
+import { categoryLabel } from '../lib/eventCategories';
 
 registerStrings({
   'settings.title': { de: 'Einstellungen', en: 'Settings' },
@@ -42,6 +44,19 @@ registerStrings({
   'settings.feedbackAndData': { de: 'Feedback & Daten', en: 'Feedback & data' },
   'settings.feedback': { de: 'Feedback geben', en: 'Send feedback' },
   'settings.refresh': { de: 'Events aktualisieren', en: 'Refresh events' },
+  'settings.hideSection': { de: 'Ausblenden', en: 'Hide' },
+  'settings.hideKids': { de: 'Kinderprogramm ausblenden', en: 'Hide kids & family events' },
+  'settings.hidden': { de: 'Ausgeblendet', en: 'Hidden' },
+  'settings.hiddenEmpty': {
+    de: 'Noch nichts ausgeblendet — auf einer Eventseite Kategorie oder Veranstalter ausblenden oder hier ein Stichwort eingeben.',
+    en: 'Nothing hidden yet — hide a category or organizer from an event page, or enter a keyword here.',
+  },
+  'settings.hideKeywordPlaceholder': { de: 'Stichwort im Titel, z.B. „Schlager“', en: 'Keyword in title, e.g. "tribute"' },
+  'settings.hideAdd': { de: 'Hinzufügen', en: 'Add' },
+  'settings.hideShow': { de: 'Wieder zeigen', en: 'Show again' },
+  'settings.hideCategory': { de: 'Kategorie', en: 'Category' },
+  'settings.hideOrganizer': { de: 'Veranstalter', en: 'Organizer' },
+  'settings.hideKeyword': { de: 'Stichwort', en: 'Keyword' },
 });
 
 // Entfernt die untere Trennlinie der jeweils letzten sichtbaren Zeile pro
@@ -133,6 +148,14 @@ export default function SettingsScreen() {
   const [refreshRequested, setRefreshRequested] = useState(false);
   const { preference: locationPreference, setPreference: setLocationPreference } = useLocationPreference();
   const [showLocationPicker, setShowLocationPicker] = useState(false);
+  const { exclusions, setKids, toggleCategory, toggleOrganizer, addKeyword, removeKeyword } = useExclusions();
+  const [showHidden, setShowHidden] = useState(false);
+  const [keyword, setKeyword] = useState('');
+  const hiddenItems = [
+    ...exclusions.categories.map((c) => ({ key: `c:${c}`, kind: t('settings.hideCategory'), label: categoryLabel(c, language), remove: () => toggleCategory(c) })),
+    ...exclusions.organizers.map((o) => ({ key: `o:${o}`, kind: t('settings.hideOrganizer'), label: o, remove: () => toggleOrganizer(o) })),
+    ...exclusions.keywords.map((k) => ({ key: `k:${k}`, kind: t('settings.hideKeyword'), label: k, remove: () => removeKeyword(k) })),
+  ];
 
   // Zurück zur Eventliste, die die Aktion ausführt — per back(), wenn sie im
   // Hintergrund lebt, sonst (Aufruf von einem Venue-Tab oder nach Reload auf
@@ -247,6 +270,64 @@ export default function SettingsScreen() {
           </View>
         )}
 
+        <Text style={styles.sectionLabel}>{t('settings.hideSection')}</Text>
+        <SettingsGroup>
+          <SettingsRow
+            icon="happy-outline"
+            label={t('settings.hideKids')}
+            right={
+              <Switch
+                value={exclusions.kids}
+                onValueChange={setKids}
+                trackColor={{ false: '#333', true: '#0af' }}
+                thumbColor="#fff"
+              />
+            }
+          />
+          <SettingsRow
+            icon="eye-off-outline"
+            label={t('settings.hidden')}
+            badge={hiddenItems.length}
+            onPress={() => setShowHidden((v) => !v)}
+            right={<Ionicons name={showHidden ? 'chevron-up' : 'chevron-forward'} size={16} color="#555" />}
+          />
+        </SettingsGroup>
+        {showHidden && (
+          <View style={styles.organizerList}>
+            <View style={styles.keywordRow}>
+              <TextInput
+                style={styles.keywordInput}
+                value={keyword}
+                onChangeText={setKeyword}
+                placeholder={t('settings.hideKeywordPlaceholder')}
+                placeholderTextColor="#666"
+                returnKeyType="done"
+                onSubmitEditing={() => { addKeyword(keyword); setKeyword(''); }}
+              />
+              <TouchableOpacity
+                disabled={!keyword.trim()}
+                onPress={() => { addKeyword(keyword); setKeyword(''); }}
+              >
+                <Text style={[styles.keywordAdd, !keyword.trim() && { opacity: 0.4 }]}>{t('settings.hideAdd')}</Text>
+              </TouchableOpacity>
+            </View>
+            {hiddenItems.length === 0 ? (
+              <Text style={styles.emptyHint}>{t('settings.hiddenEmpty')}</Text>
+            ) : (
+              hiddenItems.map((item) => (
+                <View key={item.key} style={styles.organizerRow}>
+                  <Text style={styles.organizerName} numberOfLines={1}>
+                    <Text style={styles.hiddenKind}>{item.kind}: </Text>{item.label}
+                  </Text>
+                  <TouchableOpacity onPress={item.remove}>
+                    <Text style={styles.showAgain}>{t('settings.hideShow')}</Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+          </View>
+        )}
+
         <Text style={styles.sectionLabel}>{t('settings.locationSection')}</Text>
         <SettingsGroup>
           <SettingsRow
@@ -339,6 +420,14 @@ const styles = StyleSheet.create({
   organizerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   organizerName: { flex: 1, color: '#ddd', fontSize: 13.5 },
   organizerUnfollow: { color: '#ff6b6b', fontSize: 12.5, fontWeight: '700' },
+  hiddenKind: { color: '#888' },
+  showAgain: { color: '#0af', fontSize: 12.5, fontWeight: '700' },
+  keywordRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  keywordInput: {
+    flex: 1, color: '#fff', fontSize: 13.5, backgroundColor: '#141414', borderRadius: 9,
+    borderWidth: 1, borderColor: '#1f1f1f', paddingHorizontal: 10, paddingVertical: 8,
+  },
+  keywordAdd: { color: '#0af', fontSize: 13, fontWeight: '700' },
   segmented: { flexDirection: 'row', backgroundColor: '#000', borderRadius: 9, padding: 2, gap: 2 },
   segment: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7 },
   segmentActive: { backgroundColor: '#0af' },

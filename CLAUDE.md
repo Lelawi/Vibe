@@ -191,6 +191,7 @@ gave muenchen-stadtportal one new row per exhibition per day).
   (`app/lib/postalCodes.ts`, Munich + surroundings from OSM) — no geocoding
   call, the PLZ never leaves the device. Add rows there when expanding to new
   cities; don't call `navigator.geolocation` directly in screens.
+- Dauerhaft ausblenden (`app/lib/exclusions.ts`, 11.12.2026): Vorlage „Kinderprogramm“, Kategorien, Veranstalter, Titel-Stichwörter — lokal gespeichert, angewendet in `enrichedEvents` (Liste, Karussell, Filteroptionen) und beim Laden der Karte (`MapNative*.tsx`). Verwalten in Einstellungen › Ausblenden, Schnellzugriff auf der Eventseite. Gilt (noch) nicht für Push-Filtertreffer (serverseitig).
 - Dark theme is hardcoded inline via `StyleSheet.create` (background `#000`,
   cards `#141414`, accent `#0af`) rather than a theme system — match this
   style when adding UI.

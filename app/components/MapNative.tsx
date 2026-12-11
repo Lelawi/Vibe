@@ -3,6 +3,7 @@ import { StyleSheet, View, ActivityIndicator, Text, Linking } from 'react-native
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import MapView, { Marker, Callout, CalloutSubview, Region } from 'react-native-maps';
 import { fetchMapEvents } from '../lib/fetchMapEvents';
+import { loadExclusions, isExcluded } from '../lib/exclusions';
 import { canonicalizeVenue } from '../lib/venue';
 
 type RawEvent = {
@@ -13,6 +14,9 @@ type RawEvent = {
   longitude: number;
   start_date: string;
   start_time: string | null;
+  category: string | null;
+  subcategory: string | null;
+  organizer: string | null;
 };
 
 type VenueEvent = {
@@ -62,7 +66,11 @@ export default function MapNative() {
   useEffect(() => {
     async function loadEvents() {
       try {
-        setEvents(await fetchMapEvents<RawEvent>('id, title, location_name, latitude, longitude, start_date, start_time'));
+        const [rows, exclusions] = await Promise.all([
+          fetchMapEvents<RawEvent>('id, title, location_name, latitude, longitude, start_date, start_time, category, subcategory, organizer'),
+          loadExclusions(),
+        ]);
+        setEvents(rows.filter((e) => !isExcluded(e, exclusions)));
       } catch (err) {
         console.warn('[MapNative] loading events failed', err);
       }

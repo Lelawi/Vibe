@@ -47,6 +47,7 @@ import { useEventViewMode } from '../lib/eventViewMode';
 import { formatPriceDisplay } from '../lib/ticketVariants';
 import { onSettingsAction } from '../lib/settingsActions';
 import { useNearbyLocation } from '../lib/locationPreference';
+import { useExclusions, isExcluded } from '../lib/exclusions';
 import LocationPickerModal, { formatLocationPreference } from '../components/LocationPickerModal';
 import {
   hasSavedSearchCriteria,
@@ -480,6 +481,7 @@ export default function EventListScreen() {
   const [nearbyRadiusKm, setNearbyRadiusKm] = useState<number | null>(null);
   const { favorites, isFavorite, toggleFavorite } = useFavorites();
   const { followedOrganizers } = useFollowedOrganizers();
+  const { exclusions } = useExclusions();
   const { followedArtists } = useFollowedArtists();
   const { savedSearches, saveSearch, removeSavedSearch } = useSavedSearches();
   const { offsetsMinutes: reminderOffsets, toggleOffset: toggleReminderOffset } = useReminderSettings();
@@ -812,9 +814,11 @@ export default function EventListScreen() {
   // auf, bei 6000+ (seit eventim ganz München abdeckt) machte genau das die
   // Filterung spürbar ruckelig, weil filteredEvents vorher bei jeder
   // Abhängigkeitsänderung diese Arbeit für die komplette Liste wiederholte.
+  // Dauerhaft Ausgeblendetes (Einstellungen › Ausblenden) fällt hier schon raus —
+  // damit auch Kategorie-/Genre-/Ort-Auswahl und Karussell es nicht mehr zeigen.
   const enrichedEvents = useMemo(
     () =>
-      events.map((e) => {
+      events.filter((e) => !isExcluded(e, exclusions)).map((e) => {
         const formattedDate = formatDate(e.start_date, e.start_time);
         const eventGenre = normalizeGenreGroup(e.subcategory ?? e.category);
         const eventCanonicalLocation = canonicalizeVenue(e.location_name);
@@ -839,13 +843,13 @@ export default function EventListScreen() {
           .join(' ');
         return { ...e, formattedDate, eventGenre, eventCanonicalLocation, haystack };
       }),
-    [events]
+    [events, exclusions]
   );
 
   const categories = useMemo(() => {
-    const unique = new Set(events.map((e) => e.category).filter(Boolean));
+    const unique = new Set(enrichedEvents.map((e) => e.category).filter(Boolean));
     return Array.from(unique).sort() as string[];
-  }, [events]);
+  }, [enrichedEvents]);
 
   const genres = useMemo(() => {
     const unique = new Set(enrichedEvents.map((e) => e.eventGenre).filter(Boolean));

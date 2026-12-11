@@ -23,6 +23,7 @@ import { shareEvent } from '../../lib/share';
 import { useFavorites } from '../../lib/favorites';
 import { useFollowedOrganizers } from '../../lib/followedOrganizers';
 import { useFollowedArtists } from '../../lib/followedArtists';
+import { useExclusions } from '../../lib/exclusions';
 import { isPushSupported } from '../../lib/pushNotifications';
 import { registerStrings, useTranslation } from '../../lib/strings';
 import { categoryLabel } from '../../lib/eventCategories';
@@ -48,6 +49,11 @@ registerStrings({
   'event.genre': { de: 'Genre', en: 'Genre' },
   'event.artists': { de: 'Künstler', en: 'Artists' },
   'event.organizer': { de: 'Veranstalter', en: 'Organizer' },
+  'event.hideTitle': { de: 'Nicht interessiert?', en: 'Not interested?' },
+  'event.hideCategory': { de: 'Kategorie ausblenden', en: 'Hide category' },
+  'event.hideOrganizer': { de: 'Veranstalter ausblenden', en: 'Hide organizer' },
+  'event.hidden': { de: 'ausgeblendet – rückgängig', en: 'hidden – undo' },
+  'event.hideHint': { de: 'Gilt für Liste und Karte. Verwalten unter Einstellungen › Ausblenden.', en: 'Applies to list and map. Manage in Settings › Hide.' },
   'event.following': { de: 'Gefolgt', en: 'Following' },
   'event.follow': { de: 'Folgen', en: 'Follow' },
   'event.moreFrom': { de: 'Weitere Events von', en: 'More events from' },
@@ -192,6 +198,7 @@ export default function EventDetailScreen() {
   const [ticketOptions, setTicketOptions] = useState<TicketOption[]>([]);
   const { isFavorite, toggleFavorite } = useFavorites();
   const { isFollowing, toggleFollow } = useFollowedOrganizers();
+  const { exclusions, toggleCategory, toggleOrganizer } = useExclusions();
   const { isFollowingArtist, toggleArtist } = useFollowedArtists();
 
   useEffect(() => {
@@ -578,6 +585,35 @@ export default function EventDetailScreen() {
             </View>
           )}
 
+          {(event.category || event.organizer) && (
+            <View style={styles.infoBlock}>
+              <Text style={styles.infoLabel}>{t('event.hideTitle')}</Text>
+              <View style={styles.hideRow}>
+                {event.category && (
+                  <TouchableOpacity style={styles.hideChip} onPress={() => toggleCategory(event.category!)}>
+                    <Ionicons name="eye-off-outline" size={13} color="#0af" />
+                    <Text style={styles.hideChipText} numberOfLines={1}>
+                      {exclusions.categories.includes(event.category)
+                        ? `${categoryLabel(event.category, language)}: ${t('event.hidden')}`
+                        : `${t('event.hideCategory')} „${categoryLabel(event.category, language)}“`}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                {event.organizer && (
+                  <TouchableOpacity style={styles.hideChip} onPress={() => toggleOrganizer(event.organizer!)}>
+                    <Ionicons name="eye-off-outline" size={13} color="#0af" />
+                    <Text style={styles.hideChipText} numberOfLines={1}>
+                      {exclusions.organizers.includes(event.organizer)
+                        ? `${event.organizer}: ${t('event.hidden')}`
+                        : `${t('event.hideOrganizer')} „${event.organizer}“`}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+              <Text style={styles.hideHint}>{t('event.hideHint')}</Text>
+            </View>
+          )}
+
           {(event.source_checked_at || changes.length > 0) && (
             <View style={[styles.infoBlock, styles.qualityBlock]}>
               <View style={styles.qualityTitleRow}>
@@ -786,6 +822,13 @@ const styles = StyleSheet.create({
   ticketOptionMeta: { color: '#83d7a0', fontSize: 12, marginTop: 3 },
   ticketOptionSoldOut: { color: '#ff4d4d', fontSize: 12, fontWeight: '700' },
   organizerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  hideRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  hideChip: {
+    flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '100%',
+    paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, borderWidth: 1, borderColor: '#1f3a4a',
+  },
+  hideChipText: { fontSize: 12.5, color: '#0af', fontWeight: '600', flexShrink: 1 },
+  hideHint: { fontSize: 11.5, color: '#777', marginTop: 8 },
   organizerFollowBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   organizerFollowLink: { fontSize: 13, color: '#0af', fontWeight: '600' },
   organizerMoreLink: { fontSize: 13, color: '#0af', fontWeight: '600', marginTop: 6 },
