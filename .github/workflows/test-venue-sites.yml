@@ -1,7 +1,7 @@
 name: Test Venue Sites
 
 # Nur auf dem Testzweig: prüft ohne Secrets und ohne Datenbank, ob die
-# Webseiten der Häuser von GitHub aus erreichbar sind.
+# Webseiten der Häuser von GitHub aus erreichbar und lesbar sind.
 on:
   push:
     branches: [test/haeuser-direkt]
@@ -13,23 +13,13 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: collectors
     steps:
-      - name: Abrufen
-        run: |
-          mkdir -p out
-          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-          get() { code=$(curl -sSL -m 30 -A "$UA" -H 'Accept-Language: de-DE,de;q=0.9' -o "out/$1" -w '%{http_code} %{size_download} %{url_effective}' "$2" || true); echo "$1 | $code"; sleep 3; }
-          for h in www.feierwerk.de www.muffatwerk.de lustspielhaus.de pasinger-fabrik.de www.eventfabrik-muenchen.de; do get "robots-$h.txt" "https://$h/robots.txt"; done
-          get feierwerk.html https://www.feierwerk.de/konzert-kulturprogramm/kkp
-          get muffatwerk.html https://www.muffatwerk.de/de/events
-          get lustspielhaus.html https://lustspielhaus.de/events/2027-01-01/2027-01-31/all/
-          get pasinger.html https://pasinger-fabrik.de/veranstaltungen/kategorie/programm/
-          get pasinger2.html https://pasinger-fabrik.de/veranstaltungen/kategorie/programm/seite/2/
-          get eventfabrik.html https://www.eventfabrik-muenchen.de/events/
-          get eventfabrik-detail.html https://www.eventfabrik-muenchen.de/event/anais/
-          for f in out/robots-*; do echo "=== $f"; head -c 3000 "$f"; echo; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          name: seiten
-          path: out
-          retention-days: 1
+          node-version: 22
+      - run: npm ci --silent
+      - run: npx tsx scripts/probe.ts
