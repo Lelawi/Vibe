@@ -167,6 +167,13 @@ shows disappear from München Ticket's search while their page still works.
 `removeDeadLinks()` in `sources/muenchenticket/index.ts` therefore checks the
 page itself (after a control check) before deleting.
 
+in-muenchen.de blocks GitHub (403 since 2026-12-16) — don't work around it.
+`feierwerk`, `muffatwerk`, `pasinger_fabrik` and `eventfabrik` (TonHalle,
+Technikum) read the venues' own sites via `core/venueSite.ts`: `collect()`
+only reads, `saveEvents()` writes, so `npm run check-venue-sites` tests them
+without database access. They identify themselves openly as Vibe in the
+User-Agent and throw on HTTP errors instead of returning 0 events.
+
 ## App architecture
 
 - Expo Router (`app/app/*.tsx`) with three screens: event list (`index.tsx`),
