@@ -74,6 +74,8 @@
     "test:google-hours": "tsx --test sources/google-ratings/index.test.ts",
     "test:venue-hours": "tsx --test core/venues.test.ts",
     "test:timezone": "tsx --test core/timezone.test.ts",
+    "test:muenchenticket": "tsx --test sources/muenchenticket/index.test.ts",
+    "test:stadtportal": "tsx --test sources/muenchen_stadtportal/index.test.ts",
     "send-notifications": "tsx notifications/index.ts",
     "collect-all": "npm run collect-all:runner",
     "collect-all:runner": "tsx collect-all.ts"

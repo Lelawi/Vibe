@@ -155,6 +155,18 @@ into the next one (that created >80 phantom events). The app has the same
 changes daily (e.g. the rolling start date of a running exhibition — that
 gave muenchen-stadtportal one new row per exhibition per day).
 
+`end_date` means "open continuously until" (exhibitions, markets, festivals),
+never "last of several performances": muenchen.de lists first and last date of
+a programme, which turned two Bodo Wartke shows into a year-long event whose
+ticket link was dead after the first one (see `resolveSchedule()` in
+`sources/muenchen_stadtportal/index.ts`). Dedup copies `end_date` to the kept
+row, so one wrong source spoils others.
+
+A performance missing from a source's listing is not necessarily gone: sold-out
+shows disappear from München Ticket's search while their page still works.
+`removeDeadLinks()` in `sources/muenchenticket/index.ts` therefore checks the
+page itself (after a control check) before deleting.
+
 ## App architecture
 
 - Expo Router (`app/app/*.tsx`) with three screens: event list (`index.tsx`),

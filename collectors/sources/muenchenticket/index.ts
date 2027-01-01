@@ -1,6 +1,7 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { fileURLToPath } from 'url';
 import { berlinToday } from '../../core/timezone';
+import { fetchPageTitle } from '../../core/urlProbe';
 
 const ALGOLIA_APP_ID = 'UB6RVTVAFZ';
 const ALGOLIA_API_KEY = '46f011a35c180f5a07a2210276ca04b7';
@@ -117,7 +118,7 @@ export async function fetchMuenchenTicketEvents(): Promise<AlgoliaHit[]> {
   return all;
 }
 
-function normalizeEvent(hit: AlgoliaHit) {
+export function normalizeEvent(hit: AlgoliaHit) {
   const { date, time } = unixToDateTime(hit.date);
   const rawSubcategory = hit.category?.lvl1;
   const subcategory = rawSubcategory?.includes('>')
@@ -136,6 +137,9 @@ function normalizeEvent(hit: AlgoliaHit) {
     subcategory,
     start_date: date,
     start_time: time,
+    // Immer Einzeltermine. Ausdrücklich null, damit ein von Dedup
+    // übernommenes falsches Enddatum beim nächsten Lauf verschwindet.
+    end_date: null,
     location_name: hit.venue.title,
     address: null,
     city: hit.venue.city,
@@ -145,6 +149,74 @@ function normalizeEvent(hit: AlgoliaHit) {
     latitude: hit._geoloc?.lat ?? null,
     longitude: hit._geoloc?.lng ?? null,
   };
+}
+
+// Termine, die München Ticket nicht mehr in der Suche führt, blieben bisher
+// ewig stehen; ihr Link endet auf "Nicht mehr verfügbar" (Nutzer-Meldung
+// 2027-01-01). Aus der Suche zu fehlen reicht als Löschgrund aber NICHT:
+// ausverkaufte Konzerte fehlen dort ebenfalls, ihre Seite ist jedoch intakt
+// (geprüft am Fürstenrieder Schlosskonzert 07.03.2027). Deshalb wird die
+// Seite selbst gefragt.
+const STALE_AFTER_DAYS = 2;
+const MAX_LINK_CHECKS = 200;
+const LINK_CHECK_SPACING_MS = 1000;
+
+export function isGonePage(status: number | undefined, title: string | null): boolean {
+  if (status === 404 || status === 410) return true;
+  return /nicht mehr verf(ü|u\u0308|&uuml;|&#252;|&#xfc;)gbar/i.test(title ?? '');
+}
+
+type LinkState = 'ok' | 'gone' | 'unclear';
+
+async function checkLink(url: string): Promise<LinkState> {
+  const { probe, title } = await fetchPageTitle(url, 200_000);
+  if (isGonePage(probe.status, title)) return 'gone';
+  return probe.outcome === 'reachable' && title ? 'ok' : 'unclear';
+}
+
+export async function removeDeadLinks(
+  supabase: SupabaseClient,
+  controlUrls: string[],
+  check: (url: string) => Promise<LinkState> = checkLink,
+  spacingMs = LINK_CHECK_SPACING_MS
+): Promise<number> {
+  // Gegenprobe mit Terminen, die gerade im Verkauf sind: ist keiner davon
+  // erreichbar, hat die Seite eine Störung oder blockt uns — nichts löschen.
+  let siteWorks = false;
+  for (const url of controlUrls) {
+    if ((await check(url)) === 'ok') { siteWorks = true; break; }
+  }
+  if (!siteWorks) {
+    console.warn('[muenchenticket] Gegenprobe fehlgeschlagen, tote Links werden heute nicht entfernt');
+    return 0;
+  }
+  const staleBefore = new Date(Date.now() - STALE_AFTER_DAYS * 86_400_000).toISOString();
+  const { data, error } = await supabase
+    .from('events')
+    .select('id,title,source_url')
+    .or('source_id.like.muenchenticket-%,source_id.like.muenchen-stadtportal-%')
+    .like('source_url', '%muenchenticket.de/event/%')
+    .gte('start_date', berlinToday())
+    .lt('source_checked_at', staleBefore)
+    .order('start_date', { ascending: true })
+    .limit(MAX_LINK_CHECKS);
+  if (error) { console.warn('[muenchenticket] Veraltete Termine konnten nicht geladen werden', error); return 0; }
+
+  const gone: string[] = [];
+  let unclear = 0;
+  for (const row of data ?? []) {
+    await new Promise((resolve) => setTimeout(resolve, spacingMs));
+    const state = await check(row.source_url as string);
+    if (state === 'gone') gone.push(row.id as string);
+    else if (state === 'unclear') unclear++;
+  }
+  console.log(`[muenchenticket] ${data?.length ?? 0} nicht mehr gelistete Termine geprüft: ${gone.length} Links tot, ${unclear} unklar`);
+  // In Blöcken, damit die ID-Liste in die Request-URL passt.
+  for (let i = 0; i < gone.length; i += 50) {
+    const { error: deleteError } = await supabase.from('events').delete().in('id', gone.slice(i, i + 50));
+    if (deleteError) console.warn('[muenchenticket] Tote Termine konnten nicht entfernt werden', deleteError);
+  }
+  return gone.length;
 }
 
 export async function run() {
@@ -195,6 +267,12 @@ export async function run() {
       .filter('source_id', 'match', '^muenchenticket-[A-Za-z0-9]+$');
     if (legacyError) console.warn('[muenchenticket] Altbestand konnte nicht entfernt werden', legacyError);
     else if (count) console.log(`[muenchenticket] ${count} Zeilen im alten ID-Format entfernt`);
+
+    const controlUrls = deduplicatedEvents
+      .map((e) => e.source_url)
+      .filter((url) => url.includes('muenchenticket.de/event/'))
+      .slice(-3);
+    await removeDeadLinks(supabase, controlUrls);
   }
 }
 

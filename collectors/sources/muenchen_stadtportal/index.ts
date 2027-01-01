@@ -3,7 +3,7 @@ import * as cheerio from 'cheerio';
 import { createClient } from '@supabase/supabase-js';
 import { fileURLToPath } from 'url';
 import { getCoordinates } from '../../core/geocode';
-import { buildStableSourceId, dedupeBySourceId } from '../../core/scrape';
+import { buildStableSourceId } from '../../core/scrape';
 import { berlinToday } from '../../core/timezone';
 
 // Das offizielle Stadtportal muenchen.de (NICHT zu verwechseln mit dem
@@ -43,6 +43,8 @@ const CATEGORIES: { id: string; category: string }[] = [
 // Seiten á 30 Events (~1200 Events). Pro Rubrik hier einzeln deutlich
 // weniger, aber über 8 Rubriken hinweg summiert sich das — 30 Tage hält die
 // Gesamt-Requestzahl im collect-all-Lauf in einem vertretbaren Rahmen.
+// (Kategorien, bei denen ein Zeitraum wirklich "durchgehend geöffnet" heißt,
+// stehen in RUNNING_CATEGORIES weiter unten.)
 const HORIZON_DAYS = 30;
 const MAX_PAGES_PER_CATEGORY = 15;
 const MIN_REQUEST_SPACING_MS = 2000;
@@ -75,7 +77,21 @@ function addDays(date: Date, days: number): Date {
   return next;
 }
 
-interface RawItem {
+// Fund 2027-01-01 (Nutzer-Meldung "Bodo Wartke steht ein ganzes Jahr drin"):
+// startDate/endDate auf muenchen.de sind der erste und letzte Termin eines
+// Programms, KEIN Zeitraum. Zwei Auftritte am 15.10.2026 und 07.10.2027
+// wurden so zu einem Event, das ein Jahr lang "läuft" — und dessen Link nach
+// dem ersten Auftritt auf "Nicht mehr verfügbar" bei München Ticket führte.
+// Ein echter Zeitraum ist es nur bei Ausstellungen und Märkten, sonst
+// höchstens bei Einträgen ohne Ticket-Link (z.B. "Molassic Park" unter
+// Familie & Kinder). Theater und Comedy sind immer Einzeltermine; jeder
+// Termin im Abruffenster hat auf der Seite eine eigene Karte.
+const RUNNING_CATEGORIES = new Set(['27885', '28105', '28085']);
+const PERFORMANCE_CATEGORIES = new Set(['27905', '28092', '27883']);
+
+const CANCELLED_TITLE = /entfällt|abgesagt/i;
+
+export interface RawItem {
   title: string;
   startDate: string | null;
   occurrenceDate: string | null;
@@ -157,6 +173,51 @@ function parseListingPage($: cheerio.CheerioAPI): RawItem[] {
 // "Inside the Suit" liefert .../inside_the_suit_raumanzug3.jpg). Andere
 // Ticket-Hosts (eventim, reservix, ...) bleiben bewusst ohne eigene
 // og:image-Heuristik.
+export interface Schedule {
+  startDate: string;
+  endDate: string | null;
+  // Datumsteil der source_id: Enddatum bei Zeiträumen (das Startdatum wandert
+  // täglich), sonst der Termin selbst.
+  idDate: string;
+}
+
+export function resolveSchedule(
+  item: Pick<RawItem, 'title' | 'startDate' | 'occurrenceDate' | 'endDate' | 'ticketUrl'>,
+  categoryId: string,
+  today: string
+): Schedule | null {
+  if (!item.startDate || CANCELLED_TITLE.test(item.title)) return null;
+  const spansDays = Boolean(item.endDate && item.endDate > item.startDate);
+  const isRunning =
+    spansDays &&
+    (RUNNING_CATEGORIES.has(categoryId) || (!PERFORMANCE_CATEGORIES.has(categoryId) && !item.ticketUrl));
+
+  if (isRunning) {
+    // Laufende Ausstellungen behalten, solange ihr Ende nicht vorbei ist —
+    // vorher fielen sie raus, sobald ihr itemprop-Startdatum in der
+    // Vergangenheit lag ("Yalla").
+    if (item.endDate! < today) return null;
+    const startDate = item.occurrenceDate && item.occurrenceDate >= today ? item.occurrenceDate : item.startDate;
+    return { startDate, endDate: item.endDate !== startDate ? item.endDate : null, idDate: item.endDate! };
+  }
+
+  const date = item.occurrenceDate ?? item.startDate;
+  return date < today ? null : { startDate: date, endDate: null, idDate: date };
+}
+
+// Eine laufende Ausstellung hat pro Öffnungstag eine Karte, alle mit derselben
+// source_id. Maßgeblich ist die früheste: vorher gewann die letzte, dadurch
+// standen laufende Ausstellungen immer ~3 Wochen in der Zukunft und fehlten
+// unter "Heute" ("Barcelona Moderna", Fund 2027-01-01).
+export function keepEarliest<T extends { source_id: string; start_date: string }>(rows: T[]): T[] {
+  const earliest = new Map<string, T>();
+  for (const row of rows) {
+    const current = earliest.get(row.source_id);
+    if (!current || row.start_date < current.start_date) earliest.set(row.source_id, row);
+  }
+  return Array.from(earliest.values());
+}
+
 const ogImageCache = new Map<string, string | null>();
 
 async function fetchOgImage(url: string): Promise<string | null> {
@@ -262,17 +323,17 @@ export async function run() {
   // jede Detail- bzw. Ticketseite neu zu laden (inkl. 2–4s Pause pro Abruf
   // war das ~39 von 80 Minuten des Gesamtlaufs, für eine Handvoll neuer
   // Treffer). Nur Events ohne Bild werden noch nachgeschlagen.
-  const known = new Map<string, { image_url: string | null; price_info: string | null }>();
+  const known = new Map<string, { image_url: string | null; price_info: string | null; start_date: string }>();
   for (let offset = 0; ; offset += 1000) {
     const { data: page, error: knownError } = await supabase
       .from('events')
-      .select('source_id,image_url,price_info')
+      .select('source_id,image_url,price_info,start_date')
       .like('source_id', 'muenchen-stadtportal-%')
-      .not('image_url', 'is', null)
+      .or(`start_date.gte.${todayBerlin},end_date.gte.${todayBerlin}`)
       .order('source_id', { ascending: true })
       .range(offset, offset + 999);
     if (knownError) { console.warn('[muenchen-stadtportal] loading known events failed', knownError); break; }
-    for (const row of page ?? []) known.set(row.source_id as string, { image_url: row.image_url as string | null, price_info: row.price_info as string | null });
+    for (const row of page ?? []) known.set(row.source_id as string, { image_url: row.image_url as string | null, price_info: row.price_info as string | null, start_date: row.start_date as string });
     if (!page || page.length < 1000) break;
   }
 
@@ -290,12 +351,8 @@ export async function run() {
         sawAnyItem = true;
 
         for (const item of items) {
-          const isMultiDay = Boolean(item.endDate && item.endDate > item.startDate!);
-          // Laufende Mehrtages-Events (Ausstellungen) behalten, solange ihr
-          // Ende nicht vorbei ist — vorher fielen sie raus, sobald ihr
-          // itemprop-Startdatum in der Vergangenheit lag ("Yalla").
-          if ((isMultiDay ? item.endDate! : item.startDate!) < todayBerlin) continue;
-          const startDate = item.occurrenceDate && item.occurrenceDate >= todayBerlin ? item.occurrenceDate : item.startDate!;
+          const schedule = resolveSchedule(item, categoryId, todayBerlin);
+          if (!schedule) continue;
           // Bewusst NICHT ticketUrl als Identität: dieselbe Aufführung wird
           // auf muenchen.de teils mit mehreren verschiedenen Ticket-Links
           // gezeigt (z.B. je Preiskategorie, oder mit einem pro Abruf
@@ -310,9 +367,14 @@ export async function run() {
           // (täglich weiterwandernde) Startdatum — vorher entstand für jede
           // laufende Ausstellung jeden Tag eine neue Zeile ("Inside the
           // Suit" 108 Zeilen, 86 davon gleichzeitig sichtbar).
-          const sourceId = buildStableSourceId(`muenchen-stadtportal-${categoryId}`, idSource, isMultiDay ? item.endDate! : startDate);
+          const sourceId = buildStableSourceId(`muenchen-stadtportal-${categoryId}`, idSource, schedule.idDate);
           const coords = await getCoordinates(supabase, item.locationName ?? 'München', null, 'München');
-          const cached = known.get(sourceId);
+          const existing = known.get(sourceId);
+          const cached = existing?.image_url ? existing : undefined;
+          // Startdatum laufender Ausstellungen nicht täglich weiterschieben.
+          const startDate = schedule.endDate && existing && existing.start_date <= todayBerlin && existing.start_date < schedule.startDate
+            ? existing.start_date
+            : schedule.startDate;
           let imageUrl: string | null = cached?.image_url ?? null;
           let priceInfo: string | null = cached?.price_info ?? null;
           const ticketHost = item.ticketUrl ? (() => { try { return new URL(item.ticketUrl!).hostname; } catch { return null; } })() : null;
@@ -335,7 +397,7 @@ export async function run() {
             subcategory: null,
             start_date: startDate,
             start_time: item.startTime,
-            end_date: isMultiDay && item.endDate !== startDate ? item.endDate : null,
+            end_date: schedule.endDate,
             location_name: item.locationName,
             address: null,
             city: 'München',
@@ -370,7 +432,7 @@ export async function run() {
 
   if (collected.length === 0) { console.log('[muenchen-stadtportal] no events parsed'); return; }
   console.log('[muenchen-stadtportal] upserting', collected.length, 'events');
-  const { error } = await supabase.from('events').upsert(dedupeBySourceId(collected), { onConflict: 'source_id' });
+  const { error } = await supabase.from('events').upsert(keepEarliest(collected), { onConflict: 'source_id' });
   if (error) console.error('[muenchen-stadtportal] upsert error', error);
 }
 
