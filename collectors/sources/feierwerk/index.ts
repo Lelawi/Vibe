@@ -35,6 +35,12 @@ export function parseOverview(html: string, today: string): VenueEvent[] {
 
     const room = squish(card.find('.location-1col-2col-3col').first().text()).replace(/^\|\s*/, '') || 'Feierwerk';
     const own = OWN_ROOMS.test(room);
+    // Mehrere Säle ("Kranhalle | Hansa 39") -> nur das Haus; die Funkstation
+    // ist ein Feierwerk-Ableger in Freimann mit eigener Adresse.
+    const locationName = room.includes('|') || /^feierwerk/i.test(room) ? 'Feierwerk'
+      : own ? `Feierwerk, ${room}`
+      : /^(funkstation|südpolstation|dschungelpalast|trafixx)/i.test(room) ? `Feierwerk ${room.replace(/\s*\(.*\)$/, '')}`
+      : room;
     const image = card.find('img.fullwidth-event-image').attr('src');
     events.push({
       source_id: `feierwerk-${match[1]}`,
@@ -44,7 +50,7 @@ export function parseOverview(html: string, today: string): VenueEvent[] {
       start_date: startDate,
       start_time: null,
       end_date: null,
-      location_name: own ? (/^feierwerk/i.test(room) ? 'Feierwerk' : `Feierwerk, ${room}`) : room,
+      location_name: locationName,
       address: own ? ADDRESS : null,
       organizer: 'Feierwerk',
       source_url: new URL(href, BASE_URL).toString(),
@@ -75,6 +81,8 @@ export async function collect(): Promise<VenueEvent[]> {
       const detail = parseDetail(await fetchText(event.source_url));
       event.start_time = detail.startTime;
       event.price_info = detail.priceInfo;
+      // Reihen ohne Band, die spät beginnen ("Black Opera", 22 Uhr), sind Clubnächte.
+      if (event.category === 'Kultur' && detail.startTime && detail.startTime >= '21:00') event.category = 'Clubs';
     } catch (err) {
       console.warn('[feierwerk] Detailseite nicht lesbar', event.source_url, err);
     }

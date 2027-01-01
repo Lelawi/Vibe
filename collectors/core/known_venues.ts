@@ -126,7 +126,7 @@ export const KNOWN_VENUE_ADDRESSES: Record<string, string> = {
   'zenith münchen': 'Lilienthalallee 29, 80939 München',
   'gasteig münchen': 'Rosenheimer Str. 5, 81667 München',
   'münchner kammerspiele': 'Maximilianstr. 1, 80539 München',
-  'pasinger fabrik': 'Helfensteinstr. 35, 81241 München',
+  'pasinger fabrik': 'August-Exter-Str. 1, 81245 München',
   'milla club': 'Holzstraße 28, 80469 München',
   'ampere münchen': 'Zellstr. 4, 81667 München',
   'kubiz münchen': 'Seidlstr. 10, 80335 München',

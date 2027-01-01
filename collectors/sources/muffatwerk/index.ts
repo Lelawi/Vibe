@@ -39,7 +39,9 @@ export function parseProgram(html: string, today: string): VenueEvent[] {
     const dates = listed.length > 1 ? [...new Set(listed)] : [match[2]];
 
     const details = tile.find('.hover-in a.entry-data.center').first();
-    const place = squish(details.text()).match(/Ort:\s*(.+?)\s*—/)?.[1] ?? 'Muffatwerk';
+    // "Technikum (verlegt aus dem Strom)" -> Technikum
+    const rawPlace = (squish(details.text()).match(/Ort:\s*(.+?)\s*—/)?.[1] ?? 'Muffatwerk').replace(/\s*\(.*?\)/g, '').trim();
+    const place = /^(hansa 39|kranhalle|orangehouse)$/i.test(rawPlace) ? `Feierwerk, ${rawPlace}` : rawPlace;
     const own = /muffat|ampere|studio/i.test(place);
     const image = tile.find('img.entry-picture').attr('src');
     for (const date of dates) {

@@ -17,17 +17,15 @@ import { run as runHofflohmarkt } from './sources/hofflohmarkt/index.js';
 import { run as runGlockenbachwerkstatt } from './sources/glockenbachwerkstatt/index.js';
 import { run as runFeierwerk } from './sources/feierwerk/index.js';
 import { run as runRoteSonne } from './sources/rote_sonne/index.js';
-import { run as runTechnikum } from './sources/technikum/index.js';
+import { run as runEventfabrik } from './sources/eventfabrik/index.js';
 import { run as runGasteigHp8 } from './sources/gasteig_hp8/index.js';
 import { run as runUnterDeck } from './sources/unter_deck/index.js';
 import { run as runBahnwaerterThiel } from './sources/bahnwaerter_thiel/index.js';
 import { run as runMinnaThiel } from './sources/minna_thiel/index.js';
 import { run as runBangbangConcerts } from './sources/bangbang_concerts/index.js';
 import { run as runKocherlball } from './sources/kocherlball/index.js';
-import { run as runTonhalle } from './sources/tonhalle/index.js';
 import { run as runVolkstheater } from './sources/volkstheater/index.js';
 import { run as runResidenztheater } from './sources/residenztheater/index.js';
-import { run as runMuffathalle } from './sources/muffathalle/index.js';
 import { run as runLustspielhaus } from './sources/lustspielhaus/index.js';
 import { run as runFatCat } from './sources/fat_cat/index.js';
 import { run as runDeutschesTheater } from './sources/deutsches_theater/index.js';
@@ -98,6 +96,13 @@ async function wait(ms: number) { return new Promise((r) => setTimeout(r, ms)); 
 // in-muenchen.de-Locationseite lieferte nur 0-1 Events, während die eigene
 // Seite 33 echte, datierte Events auf einer einzigen Anfrage liefert (kein
 // gemeinsamer Host, also auch keine Drossel-Pause nötig).
+//
+// Sperre seit 2026-12-16: in-muenchen.de beantwortet jeden Abruf von GitHub
+// mit 403. Nicht umgehen. feierwerk, muffatwerk (inkl. muffathalle),
+// pasinger-fabrik und eventfabrik (technikum + tonhalle) lesen deshalb seit
+// 2027-01 die eigenen Webseiten der Häuser. lustspielhaus.de sperrt GitHub
+// ebenfalls (403), gasteig.de und gaertnerplatztheater.de laden ihr Programm
+// per JavaScript nach. Prüfen ohne Datenbank: npm run check-venue-sites.
 //
 // in-muenchen.de-basierte Quellen (p1, muenchen-de, feierwerk, …): liefen
 // Ende Juli fast alle mit 0 Events. Ein damals vermuteter IP-Block gegen
@@ -185,31 +190,30 @@ const sources: Source[] = [
   { name: 'lieber-scholli', run: runLieberScholli },
   { name: 'rausgegangen', run: runRausgegangen, host: 'rausgegangen.de' },
   { name: 'resident-advisor', run: runResidentAdvisor, host: 'ra.co' },
+  // Direkt von den Webseiten der Häuser (seit 2027-01, vorher in-muenchen.de)
+  { name: 'feierwerk', run: runFeierwerk },
+  { name: 'muffatwerk', run: runMuffatwerk },
+  { name: 'pasinger-fabrik', run: runPasingerFabrik },
+  { name: 'eventfabrik', run: runEventfabrik },
   // Alle folgenden nutzen dieselbe verifizierte in-muenchen.de-Locationseiten-
   // Extraktion wie p1/muenchen-de (extractInMuenchenTeasers) — eigene
   // Programmseiten der Venues sind JS-gerendert oder nicht scrapbar.
   { name: 'p1', run: runP1, host: 'in-muenchen.de' },
   { name: 'muenchen-de', run: runMuenchenDe, host: 'in-muenchen.de' },
-  { name: 'feierwerk', run: runFeierwerk, host: 'in-muenchen.de' },
   { name: 'rote-sonne', run: runRoteSonne, host: 'in-muenchen.de' },
-  { name: 'technikum', run: runTechnikum, host: 'in-muenchen.de' },
   { name: 'gasteig-hp8', run: runGasteigHp8, host: 'in-muenchen.de' },
   { name: 'unter-deck', run: runUnterDeck, host: 'in-muenchen.de' },
   { name: 'bahnwaerter-thiel', run: runBahnwaerterThiel },
   { name: 'minna-thiel', run: runMinnaThiel },
   { name: 'bangbang-concerts', run: runBangbangConcerts },
   { name: 'kocherlball', run: runKocherlball, seasonal: true },
-  { name: 'tonhalle', run: runTonhalle, host: 'in-muenchen.de' },
   { name: 'volkstheater', run: runVolkstheater, host: 'in-muenchen.de' },
   { name: 'residenztheater', run: runResidenztheater, host: 'in-muenchen.de' },
-  { name: 'muffathalle', run: runMuffathalle, host: 'in-muenchen.de' },
   { name: 'lustspielhaus', run: runLustspielhaus, host: 'in-muenchen.de' },
   { name: 'fat-cat', run: runFatCat, host: 'in-muenchen.de' },
   { name: 'deutsches-theater', run: runDeutschesTheater, host: 'in-muenchen.de' },
   { name: 'gaertnerplatztheater', run: runGaertnerplatztheater, host: 'in-muenchen.de' },
   { name: 'komoedie-bayerischer-hof', run: runKomoedieBayerischerHof, host: 'in-muenchen.de' },
-  { name: 'muffatwerk', run: runMuffatwerk, host: 'in-muenchen.de' },
-  { name: 'pasinger-fabrik', run: runPasingerFabrik, host: 'in-muenchen.de' },
   { name: 'werkhaus', run: runWerkhaus, host: 'in-muenchen.de' },
 ];
 

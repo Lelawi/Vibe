@@ -8,8 +8,10 @@ import { fetchText, htmlToText, pause, saveEvents, type VenueEvent } from '../..
 // (403 seit 2026-12-16).
 const API_URL = 'https://pasinger-fabrik.de/wp-json/tribe/events/v1/events';
 const ADDRESS = 'August-Exter-Str. 1, 81245 München';
-const HORIZON_DAYS = 120;
-const MAX_PAGES = 15;
+// Ein Jahr (~600 Einträge, 13 Abrufe): ein kürzeres Fenster würde das Ende
+// langer Ausstellungen abschneiden und täglich verschieben.
+const HORIZON_DAYS = 365;
+const MAX_PAGES = 20;
 
 export interface ApiEvent {
   id: number;
@@ -49,6 +51,8 @@ export function toEvents(items: ApiEvent[], today: string): VenueEvent[] {
 
     const venue = Array.isArray(item.venue) ? undefined : item.venue;
     const room = venue?.venue ? htmlToText(venue.venue) : null;
+    // Eigenständige Bühne im Haus, steht bei allen Quellen unter ihrem Namen.
+    const isVielLaerm = /viel lärm um nichts/i.test(room ?? '');
     const elsewhere = Boolean(venue?.address && !/august-exter/i.test(venue.address));
     const cost = item.cost ? htmlToText(item.cost) : '';
     const event: VenueEvent = {
@@ -59,11 +63,11 @@ export function toEvents(items: ApiEvent[], today: string): VenueEvent[] {
         : `pasinger-fabrik-${item.id}`,
       title,
       description: null,
-      category: categoryFor(slugs),
+      category: isVielLaerm ? 'Theater' : categoryFor(slugs),
       start_date: startDate,
       start_time: item.all_day ? null : item.start_date.slice(11, 16),
       end_date: null,
-      location_name: elsewhere && room ? room : room ? `Pasinger Fabrik, ${room}` : 'Pasinger Fabrik',
+      location_name: room && (elsewhere || isVielLaerm) ? room : room && !/^pasinger fabrik/i.test(room) ? `Pasinger Fabrik, ${room}` : 'Pasinger Fabrik',
       address: elsewhere ? [venue!.address, [venue!.zip, venue!.city].filter(Boolean).join(' ')].filter(Boolean).join(', ') : ADDRESS,
       organizer: 'Pasinger Fabrik',
       source_url: item.url,
