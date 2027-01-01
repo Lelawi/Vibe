@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { berlinToday } from './berlinDate';
+import { isFresh, readEventsCache } from './eventsCache';
 
 const PAGE_SIZE = 1000;
 
@@ -8,7 +9,16 @@ const PAGE_SIZE = 1000;
 // reichte die Karte nur ~2,5 Wochen weit (1.000 von ~5.400 Events), und ohne
 // den end_date-Filter fehlten alle laufenden Ausstellungen/Dulten. Folge:
 // der "Wo"-Link auf der Detailseite zeigte für spätere Events keinen Marker.
+//
+// Hat die Liste die Events heute schon geladen, nimmt die Karte denselben
+// Stand, statt alles ein zweites Mal abzurufen (die Liste lädt alle Spalten,
+// die die Karte braucht).
 export async function fetchMapEvents<T>(columns: string): Promise<T[]> {
+  const cached = await readEventsCache<T & { latitude: number | null; longitude: number | null }>();
+  if (cached && cached.value.length > 0 && isFresh(cached.savedAt)) {
+    return cached.value.filter((e) => e.latitude != null && e.longitude != null);
+  }
+
   const today = berlinToday();
   const upcoming = `start_date.gte.${today},end_date.gte.${today}`;
   const { count, error: countError } = await supabase

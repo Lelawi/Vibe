@@ -30,6 +30,7 @@
     "volkstheater": "tsx sources/volkstheater/index.ts",
     "residenztheater": "tsx sources/residenztheater/index.ts",
     "check-venue-sites": "tsx scripts/check-venue-sites.ts",
+    "test:favorite-changes": "tsx --test notifications/favoriteChanges.test.ts",
     "test:venue-sites": "tsx --test core/venueSite.test.ts",
     "lustspielhaus": "tsx sources/lustspielhaus/index.ts",
     "fat-cat": "tsx sources/fat_cat/index.ts",

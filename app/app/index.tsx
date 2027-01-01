@@ -30,7 +30,7 @@ import { registerStrings, useTranslation } from '../lib/strings';
 import { categoryLabel } from '../lib/eventCategories';
 import { supabase } from '../lib/supabase';
 import { canonicalizeVenue } from '../lib/venue';
-import { getLargeCache, setLargeCache } from '../lib/largeCache';
+import { isFresh, readEventsCache, writeEventsCache } from '../lib/eventsCache';
 import { berlinToday } from '../lib/berlinDate';
 import { computeSeriesKey, seriesDisplayTitle, seriesVariantLabel } from '../lib/seriesKey';
 import { setFilteredEventsForMap } from '../lib/mapFilterCache';
@@ -105,8 +105,9 @@ type ListRow =
 // 6000+ Events wurden erneut über mehrere Seiten von Supabase geholt, obwohl
 // sie Sekunden zuvor schon da waren — spürbar lange Wartezeit beim
 // Tab-Switching. Mit Cache: sofort der zuletzt geladene Stand sichtbar,
-// im Hintergrund läuft trotzdem ein stiller Refresh (siehe loadEvents).
+// neu geladen wird nur, wenn er nicht mehr frisch ist (lib/eventsCache.ts).
 let eventsCache: Event[] | null = null;
+let eventsCacheSavedAt = 0;
 
 // Zusätzlich auf AsyncStorage gespiegelt (siehe hydrateFromDiskCache/
 // persistEventsToDisk unten): eventsCache allein hilft nur innerhalb
@@ -116,20 +117,9 @@ let eventsCache: Event[] | null = null;
 // alle 6000+ Events über Supabase geholt werden mussten, bevor überhaupt
 // etwas sichtbar war (per Nutzer-Feedback 2026-08-13: "die App wird
 // relativ träge, Ladezeiten... störend"). Der Disk-Cache überlebt das:
-// zuletzt geladener Stand erscheint sofort, der übliche stille
-// Hintergrund-Refresh (loadEvents) holt danach trotzdem frische Daten.
-const DISK_CACHE_KEY = 'vibe:events_cache_v1';
-
-// Seit 2026-09-30 über lib/largeCache (IndexedDB im Web): im localStorage
-// sprengte die Liste das Kontingent und blockierte damit auch Favoriten.
-async function hydrateFromDiskCache(): Promise<Event[] | null> {
-  const cached = await getLargeCache<Event[]>(DISK_CACHE_KEY);
-  return Array.isArray(cached) ? cached : null;
-}
-
-function persistEventsToDisk(events: Event[]) {
-  void setLargeCache(DISK_CACHE_KEY, events);
-}
+// zuletzt geladener Stand erscheint sofort, loadEvents holt nur dann neue
+// Daten, wenn er nicht mehr frisch ist.
+// Liegt seit 2027-01 in lib/eventsCache.ts, weil auch die Karte ihn nutzt.
 
 // Haversine-Formel für die Distanz zweier Koordinaten in km.
 function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -751,8 +741,9 @@ export default function EventListScreen() {
         setLoadFailed(false);
         const loaded = pages.flatMap((p) => p.data ?? []);
         eventsCache = loaded;
+        eventsCacheSavedAt = Date.now();
         setEvents(loaded);
-        persistEventsToDisk(loaded);
+        writeEventsCache(loaded);
       }
     } finally {
       setLoading(false);
@@ -764,19 +755,22 @@ export default function EventListScreen() {
   // eventsCache/DISK_CACHE_KEY-Kommentar oben) ist eventsCache leer und die
   // App würde sonst bis zum ersten Supabase-Roundtrip nichts als das
   // Lade-Skeleton zeigen. Der Disk-Cache füllt diese Lücke: sofort der
-  // zuletzt bekannte Stand, loadEvents() läuft parallel trotzdem als
-  // stiller Hintergrund-Refresh (überschreibt bei Erfolg beides wieder).
+  // zuletzt bekannte Stand. Aus Supabase neu geladen wird nur, wenn der
+  // Stand nicht mehr frisch ist (spart Datenverkehr, siehe lib/eventsCache.ts).
   useEffect(() => {
-    if (eventsCache === null) {
-      hydrateFromDiskCache().then((cached) => {
+    void (async () => {
+      if (eventsCache === null) {
+        const cached = await readEventsCache<Event>();
         if (cached && eventsCache === null) {
-          eventsCache = cached;
-          setEvents(cached);
+          eventsCache = cached.value;
+          eventsCacheSavedAt = cached.savedAt;
+          setEvents(cached.value);
           setLoading(false);
         }
-      });
-    }
-    loadEvents();
+      }
+      if (eventsCache !== null && eventsCache.length > 0 && isFresh(eventsCacheSavedAt)) return;
+      await loadEvents();
+    })();
   }, []);
 
   useEffect(() => {

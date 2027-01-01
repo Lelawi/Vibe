@@ -51,7 +51,7 @@ function cleanLegacy(key: string) {
   AsyncStorage.removeItem(key).catch(() => {});
 }
 
-export async function getLargeCache<T>(key: string): Promise<T | null> {
+export async function getLargeCacheEntry<T>(key: string): Promise<{ savedAt: number; value: T } | null> {
   try {
     let envelope: Envelope<T> | undefined;
     if (useIndexedDb) {
@@ -63,12 +63,16 @@ export async function getLargeCache<T>(key: string): Promise<T | null> {
     }
     if (!envelope || typeof envelope.savedAt !== 'number') return null;
     if (Date.now() - envelope.savedAt > MAX_AGE_MS) return null;
-    return envelope.value;
+    return envelope;
   } catch {
     // Kaputter/fehlender Cache ist unkritisch — die Daten kommen ohnehin
     // frisch aus Supabase, nur ohne Sofort-Anzeige.
     return null;
   }
+}
+
+export async function getLargeCache<T>(key: string): Promise<T | null> {
+  return (await getLargeCacheEntry<T>(key))?.value ?? null;
 }
 
 export async function setLargeCache(key: string, value: unknown): Promise<void> {

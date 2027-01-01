@@ -32,6 +32,12 @@ async function main() {
     console.log('Bild-Teilen (gleiche Produktion) abgeschlossen.');
   }
 
+  // Änderungsprotokoll klein halten: war bis 2027-01 auf 129 von 174 MB der
+  // Datenbank gewachsen. Die App zeigt nur die letzten Änderungen eines Events.
+  const keepSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const { error: cleanupError } = await supabase.from('event_changes').delete().lt('created_at', keepSince);
+  if (cleanupError) console.warn('Änderungsprotokoll konnte nicht aufgeräumt werden:', cleanupError);
+
   if (failed) process.exit(1);
 }
 

@@ -136,7 +136,7 @@ only looks at days with upcoming/running events and normalizes titles once
 per row; keep it that way — the old per-pair version exceeded PostgREST's 8s
 statement timeout and failed daily from 2026-08-27 to 2026-09-30. Dedup
 updates set the transaction flag `vibe.skip_source_check` so they don't
-touch `source_checked_at`.
+touch `source_checked_at`. The same script trims `event_changes` to 30 days.
 
 When adding a new collector source, follow this same pattern (fetch →
 normalize → geocode → upsert) and add a corresponding `npm run <source>`
@@ -186,6 +186,12 @@ User-Agent and throw on HTTP errors instead of returning 0 events.
   web AsyncStorage is localStorage (~5 MB), which the lists overflowed —
   and a full localStorage also broke small stores like favorites. Small
   stores update listeners first and wrap `setItem` in try/catch.
+- Supabase Free allows 5 GB egress/month across all of the owner's projects
+  (exceeded in December 2026, access was locked). The full event list is
+  ~5 MB, so `lib/eventsCache.ts` only refetches it when the cached copy is
+  older than 6h or from another Berlin day; the map reuses the same copy.
+  "Aktualisieren" in Settings always refetches. Don't add unconditional
+  reloads, and keep scheduled jobs from doing one request per row.
 - Supabase caps every request at 1000 rows: page with `.range()` after a
   count (see `lib/fetchAllVenues.ts`, `lib/fetchMapEvents.ts`), and throw on
   any error instead of returning `[]` so callers keep their last good state.

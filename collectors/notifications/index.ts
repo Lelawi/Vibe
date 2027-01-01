@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { canonicalizeVenue } from '../core/canonicalizeVenue';
 import { normalizeGenreGroup } from '../core/genreGroup';
 import { matchesSavedSearch, type SavedSearchCriteria } from '../core/savedSearchFilter';
-import { berlinWallClockToDate } from '../core/timezone';
+import { berlinToday, berlinWallClockToDate } from '../core/timezone';
 
 // Vorlaufzeiten sind jetzt pro Subscription wählbar (push_reminder_settings,
 // siehe Migration 0010) statt fix — dieser Default greift nur, wenn eine
@@ -316,38 +316,62 @@ async function sendArtistMatches(supabase: ReturnType<typeof createClient>) {
   console.log('[notifications] artist notifications sent:', sent);
 }
 
-async function sendFavoriteChanges(supabase: ReturnType<typeof createClient>) {
-  const { data: changes, error } = await supabase
-    .from('event_changes')
-    .select('id,event_id,changed_fields,new_values,events(title)')
-    .is('notified_at', null)
-    .order('created_at', { ascending: true })
-    .limit(100);
-  if (error) { console.error('[notifications] event-change query error', error); return; }
-  if (!changes || changes.length === 0) return;
-  let sent = 0;
+// Nur Änderungen an favorisierten Events ansehen. Vorher wurde JEDE
+// Event-Änderung einzeln abgearbeitet (~1.500 neue pro Tag, 100 pro Lauf, je
+// zwei Anfragen): der Rückstand wuchs bis 2027-01-01 auf 105.000, Hinweise zu
+// Favoriten wären Monate zu spät gekommen, und das kostete ~800 unnötige
+// Supabase-Anfragen am Tag. Änderungen ohne Favorit behalten notified_at =
+// null und verschwinden mit dem 30-Tage-Aufräumen (sources/dedup).
+const MAX_CHANGE_AGE_MS = 2 * 24 * 60 * 60 * 1000;
+
+export async function sendFavoriteChanges(
+  supabase: ReturnType<typeof createClient>,
+  push: typeof sendPush = sendPush
+) {
+  const { data: favorites, error: favoriteError } = await supabase
+    .from('push_favorites')
+    .select('event_id,push_subscriptions(endpoint,p256dh,auth),events!inner(start_date,end_date)')
+    .or(`start_date.gte.${berlinToday()},end_date.gte.${berlinToday()}`, { referencedTable: 'events' });
+  if (favoriteError) { console.error('[notifications] favorites query error', favoriteError); return; }
+  const byEvent = new Map<string, any[]>();
+  for (const favorite of (favorites ?? []) as any[]) {
+    if (!favorite.push_subscriptions) continue;
+    byEvent.set(favorite.event_id, [...(byEvent.get(favorite.event_id) ?? []), favorite.push_subscriptions]);
+  }
+  if (byEvent.size === 0) { console.log('[notifications] no upcoming favorites'); return; }
+
   const labels: Record<string, string> = {
     start_date: 'Datum', start_time: 'Uhrzeit', end_date: 'Enddatum', location_name: 'Ort',
     address: 'Adresse', price_info: 'Preis', sold_out: 'Verfügbarkeit', source_url: 'Ticketlink',
   };
-  for (const change of changes as any[]) {
-    const { data: favorites, error: favoriteError } = await supabase
-      .from('push_favorites')
-      .select('push_subscriptions(endpoint,p256dh,auth)')
-      .eq('event_id', change.event_id);
-    if (favoriteError) { console.warn('[notifications] changed favorite query error', favoriteError); continue; }
-    const fields = (change.changed_fields as string[]).map((field) => labels[field] ?? field).join(', ');
-    const cancelled = change.changed_fields.includes('sold_out') && change.new_values?.sold_out === true;
-    for (const favorite of (favorites ?? []) as any[]) {
-      if (!favorite.push_subscriptions) continue;
-      const ok = await sendPush(supabase, favorite.push_subscriptions, {
-        title: cancelled ? `Nicht mehr verfügbar: ${change.events?.title}` : `Event aktualisiert: ${change.events?.title}`,
-        body: cancelled ? 'Der Anbieter meldet dieses Event als ausverkauft oder nicht verfügbar.' : `Geändert: ${fields}`,
-        url: `${APP_BASE_PATH}/event/${change.event_id}`,
-      });
-      if (ok) sent += 1;
+  const since = new Date(Date.now() - MAX_CHANGE_AGE_MS).toISOString();
+  const eventIds = [...byEvent.keys()];
+  let sent = 0;
+  // In Blöcken, damit die ID-Liste in die Request-URL passt.
+  for (let i = 0; i < eventIds.length; i += 50) {
+    const { data: changes, error } = await supabase
+      .from('event_changes')
+      .select('id,event_id,changed_fields,new_values,events(title)')
+      .in('event_id', eventIds.slice(i, i + 50))
+      .is('notified_at', null)
+      .gte('created_at', since)
+      .order('created_at', { ascending: true })
+      .limit(100);
+    if (error) { console.error('[notifications] event-change query error', error); return; }
+    if (!changes || changes.length === 0) continue;
+    for (const change of changes as any[]) {
+      const fields = (change.changed_fields as string[]).map((field) => labels[field] ?? field).join(', ');
+      const cancelled = change.changed_fields.includes('sold_out') && change.new_values?.sold_out === true;
+      for (const subscription of byEvent.get(change.event_id) ?? []) {
+        const ok = await push(supabase, subscription, {
+          title: cancelled ? `Nicht mehr verfügbar: ${change.events?.title}` : `Event aktualisiert: ${change.events?.title}`,
+          body: cancelled ? 'Der Anbieter meldet dieses Event als ausverkauft oder nicht verfügbar.' : `Geändert: ${fields}`,
+          url: `${APP_BASE_PATH}/event/${change.event_id}`,
+        });
+        if (ok) sent += 1;
+      }
     }
-    await supabase.from('event_changes').update({ notified_at: new Date().toISOString() }).eq('id', change.id);
+    await supabase.from('event_changes').update({ notified_at: new Date().toISOString() }).in('id', changes.map((c: any) => c.id));
   }
   console.log('[notifications] favorite change notifications sent:', sent);
 }
