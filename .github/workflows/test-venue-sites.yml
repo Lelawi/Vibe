@@ -22,4 +22,4 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --silent
-      - run: npx tsx scripts/check-venue-sites.ts
+      - run: npx tsx scripts/tmp-probe.ts
