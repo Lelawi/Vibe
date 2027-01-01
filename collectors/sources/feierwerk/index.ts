@@ -1,96 +1,89 @@
-import fetch from 'node-fetch';
 import * as cheerio from 'cheerio';
-import { createClient } from '@supabase/supabase-js';
 import { fileURLToPath } from 'url';
-import { getCoordinates } from '../../core/geocode';
-import { extractJsonLdEvents, extractJsonLdPricesByUrl, extractInMuenchenTeasers, parseGermanDate, checkInMuenchenFreeEntry, buildStableSourceId, dedupeBySourceId } from '../../core/scrape';
+import { berlinToday } from '../../core/timezone';
+import { fetchText, pause, saveEvents, squish, type VenueEvent } from '../../core/venueSite';
 
-// Feierwerk hat keine eigene, strukturiert scrapbare Programmseite (JS-
-// gerendert); die in-muenchen.de-Locationseite listet dieselben Termine
-// serverseitig gerendert (100 Events bei Verifikation, Stand 2026-07).
-const FEIERWERK_URL = 'https://www.in-muenchen.de/locations/feierwerk-munchen.html';
-const FEIERWERK_ADDRESS = 'Hansastraße 39-41, 81373 München';
+// Eigene Programmseite des Feierwerks. Bis 2026-12-16 kam das Programm über
+// in-muenchen.de, das seitdem jeden Abruf mit 403 ablehnt. Die Übersicht
+// enthält alle Termine im Server-HTML (geprüft 2027-01-01), aber ohne
+// Uhrzeit — die steht nur auf der Detailseite.
+const BASE_URL = 'https://www.feierwerk.de';
+const PROGRAM_URL = `${BASE_URL}/konzert-kulturprogramm/kkp`;
+const ADDRESS = 'Hansastraße 39-41, 81373 München';
+const OWN_ROOMS = /^(hansa 39|kranhalle|orangehouse|sunny red|farbenladen|workshopraum|feierwerk)/i;
+
+export function parseOverview(html: string, today: string): VenueEvent[] {
+  const $ = cheerio.load(html);
+  const events: VenueEvent[] = [];
+  $('.event-fullwidth-card').each((_, el) => {
+    const card = $(el);
+    const href = card.find('a[href*="/konzert-kulturprogramm/detail/"]').first().attr('href');
+    const match = href?.match(/\/detail\/((\d{2})-(\d{2})-(\d{4})_[^/?#]+)/);
+    if (!href || !match) return;
+    const startDate = `${match[4]}-${match[3]}-${match[2]}`;
+    if (startDate < today) return;
+
+    const artists = card.find('.event-artist-name').map((_, a) => {
+      const name = $(a).clone();
+      name.find('em').remove();
+      return squish(name.text());
+    }).get().filter(Boolean);
+    const title = squish(card.find('.event-name').text()) || squish(card.find('.event-collection-name').text()) || artists.join(', ');
+    if (!title) return;
+    const banner = squish(card.find('.event-fullwidth-image').text());
+    if (/abgesagt|entfällt/i.test(`${banner} ${title}`)) return;
+
+    const room = squish(card.find('.location-1col-2col-3col').first().text()).replace(/^\|\s*/, '') || 'Feierwerk';
+    const own = OWN_ROOMS.test(room);
+    const image = card.find('img.fullwidth-event-image').attr('src');
+    events.push({
+      source_id: `feierwerk-${match[1]}`,
+      title,
+      description: artists.length > 0 && artists.join(', ') !== title ? `Mit ${artists.join(', ')}` : null,
+      category: artists.length > 0 ? 'Konzerte' : 'Kultur',
+      start_date: startDate,
+      start_time: null,
+      end_date: null,
+      location_name: own ? (/^feierwerk/i.test(room) ? 'Feierwerk' : `Feierwerk, ${room}`) : room,
+      address: own ? ADDRESS : null,
+      organizer: 'Feierwerk',
+      source_url: new URL(href, BASE_URL).toString(),
+      image_url: image ? new URL(image, BASE_URL).toString() : null,
+      price_info: null,
+      sold_out: /ausverkauft|ausgebucht/i.test(banner) ? true : null,
+    });
+  });
+  return events;
+}
+
+export function parseDetail(html: string): { startTime: string | null; priceInfo: string | null } {
+  const info = squish(cheerio.load(html)('.additional-info').first().text());
+  const time = (label: string) => info.match(new RegExp(`${label}:\\s*(\\d{1,2}):(\\d{2})`, 'i'));
+  const start = time('BEGINN') ?? time('EINLASS');
+  const price = info.match(/(?:VVK|AK):\s*(\d+(?:,\d{1,2})?)\s*EURO/i);
+  return {
+    startTime: start ? `${start[1].padStart(2, '0')}:${start[2]}` : null,
+    priceInfo: /eintritt(?: ist)? frei|kostenlos/i.test(info) ? 'Kostenlos' : price ? `${price[1]} EUR` : null,
+  };
+}
+
+export async function collect(): Promise<VenueEvent[]> {
+  const events = parseOverview(await fetchText(PROGRAM_URL), berlinToday());
+  for (const event of events) {
+    await pause(1500);
+    try {
+      const detail = parseDetail(await fetchText(event.source_url));
+      event.start_time = detail.startTime;
+      event.price_info = detail.priceInfo;
+    } catch (err) {
+      console.warn('[feierwerk] Detailseite nicht lesbar', event.source_url, err);
+    }
+  }
+  return events;
+}
 
 export async function run() {
-  console.log('[feierwerk] starting');
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !supabaseKey) { console.log('[feierwerk] missing supabase envs — skipping'); return; }
-  const supabase = createClient(supabaseUrl, supabaseKey);
-
-  const collected: any[] = [];
-  const today = new Date().toISOString().slice(0, 10);
-
-  try {
-    console.log('[feierwerk] fetching', FEIERWERK_URL);
-    const res = await fetch(FEIERWERK_URL, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
-      },
-    });
-    if (!res.ok) { console.warn('[feierwerk] fetch failed', res.status); return; }
-    const html = await res.text();
-    const $ = cheerio.load(html);
-
-    // JSON-LD zeigt nur die nächsten ~25 Termine, aber mit echten Preisen;
-    // die Teaser-Liste zeigt alle, aber nie einen Preis. Teaser bleiben die
-    // primäre, vollständige Liste; JSON-LD wird nur zur Preis-Anreicherung
-    // per URL-Abgleich genutzt (Fallback auf JSON-LD als Event-Liste nur,
-    // falls die Teaser-Seite mal leer zurückkommt).
-    const teaserEvents = extractInMuenchenTeasers($, FEIERWERK_URL);
-    const priceByUrl = extractJsonLdPricesByUrl($);
-    const events = teaserEvents.length ? teaserEvents : extractJsonLdEvents($);
-
-    for (const ev of events) {
-      let start_date: string | null = null;
-      let start_time: string | null = null;
-      if (ev.startDate) {
-        const d = new Date(ev.startDate);
-        if (!isNaN(d.getTime())) {
-          start_date = d.toISOString().slice(0, 10);
-          start_time = d.toISOString().slice(11, 16);
-        } else {
-          start_date = parseGermanDate(ev.startDate);
-          const timeMatch = ev.startDate.match(/(\d{1,2}):(\d{2})\s*Uhr/);
-          if (timeMatch) start_time = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
-        }
-      }
-      if (!ev.name || !start_date || start_date < today) continue;
-
-      const eventUrl = ev.url ?? FEIERWERK_URL;
-      const sourceId = buildStableSourceId('feierwerk', String(eventUrl), start_date);
-      const coords = await getCoordinates(supabase, 'Feierwerk', FEIERWERK_ADDRESS, 'München');
-      const price_info = priceByUrl.get(String(eventUrl)) ?? (await checkInMuenchenFreeEntry(eventUrl));
-
-      collected.push({
-        source_id: sourceId,
-        title: ev.name,
-        description: ev.description,
-        category: 'Kultur',
-        subcategory: null,
-        start_date,
-        start_time,
-        location_name: 'Feierwerk',
-        address: FEIERWERK_ADDRESS,
-        city: 'München',
-        organizer: ev.organizer ?? 'Feierwerk',
-        source_url: eventUrl,
-        image_url: ev.image,
-        price_info,
-        latitude: coords?.latitude ?? null,
-        longitude: coords?.longitude ?? null,
-      });
-    }
-  } catch (err) {
-    console.warn('[feierwerk] error', err);
-  }
-
-  if (collected.length === 0) { console.log('[feierwerk] no events parsed'); return; }
-  console.log('[feierwerk] upserting', collected.length, 'events');
-  const { error } = await supabase.from('events').upsert(dedupeBySourceId(collected), { onConflict: 'source_id' });
-  if (error) console.error('[feierwerk] upsert error', error);
+  await saveEvents('feierwerk', await collect());
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) run().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });

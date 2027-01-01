@@ -1,97 +1,76 @@
-import fetch from 'node-fetch';
 import * as cheerio from 'cheerio';
-import { createClient } from '@supabase/supabase-js';
 import { fileURLToPath } from 'url';
-import { getCoordinates } from '../../core/geocode';
-import { extractJsonLdEvents, extractJsonLdPricesByUrl, extractInMuenchenTeasers, parseGermanDate, checkInMuenchenFreeEntry, buildStableSourceId, dedupeBySourceId } from '../../core/scrape';
+import { berlinToday } from '../../core/timezone';
+import { fetchText, saveEvents, squish, type VenueEvent } from '../../core/venueSite';
 
-// Muffatwerk ist derselbe Gebäudekomplex wie die bereits erfasste
-// Muffathalle, aber in-muenchen.de führt beide als eigene Locationseiten mit
-// unterschiedlichem Programm (100 Events bei Verifikation, Stand 2026-07).
-// Keine eigene scrapbare Programmseite.
-const MUFFATWERK_URL = 'https://www.in-muenchen.de/locations/muffatwerk.html';
-const MUFFATWERK_ADDRESS = 'Zellstraße 4, 81667 München';
+// Eigene Programmseite des Muffatwerks (Muffathalle, Ampere, Café, Studios) —
+// ersetzt seit 2027-01 die beiden in-muenchen.de-Quellen muffathalle und
+// muffatwerk (403 seit 2026-12-16). Eine einzige Seite enthält das gesamte
+// Programm im Server-HTML (geprüft 2027-01-01).
+const BASE_URL = 'https://www.muffatwerk.de';
+const PROGRAM_URL = `${BASE_URL}/de/events`;
+const ADDRESS = 'Zellstraße 4, 81667 München';
 
-export async function run() {
-  console.log('[muffatwerk] starting');
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !supabaseKey) { console.log('[muffatwerk] missing supabase envs — skipping'); return; }
-  const supabase = createClient(supabaseUrl, supabaseKey);
+function categoryFor(kind: string): string {
+  if (/konzert|musik|festival/i.test(kind)) return 'Konzerte';
+  if (/party|club/i.test(kind)) return 'Clubs';
+  if (/tanz|theater|performance/i.test(kind)) return 'Theater';
+  return 'Kultur';
+}
 
-  const collected: any[] = [];
-  const today = new Date().toISOString().slice(0, 10);
+export function parseProgram(html: string, today: string): VenueEvent[] {
+  const $ = cheerio.load(html);
+  const events: VenueEvent[] = [];
+  $('.entry.event').each((_, el) => {
+    const tile = $(el);
+    const href = tile.find('a.tile-link').attr('href');
+    const match = href?.match(/\/events\/(.+-(\d{4}-\d{2}-\d{2}))$/);
+    const title = squish(tile.find('a.tile-link').text());
+    if (!href || !match || !title) return;
 
-  try {
-    console.log('[muffatwerk] fetching', MUFFATWERK_URL);
-    const res = await fetch(MUFFATWERK_URL, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
-      },
-    });
-    if (!res.ok) { console.warn('[muffatwerk] fetch failed', res.status); return; }
-    const html = await res.text();
-    const $ = cheerio.load(html);
+    // "Verlegt auf 30.05.2027" = alter Termin, der neue steht als eigene
+    // Kachel im Programm. "Verlegt in die Tonhalle" findet dagegen statt.
+    const status = squish(tile.find('.supertitle').map((_, s) => $(s).text()).get().join(' '));
+    if (/abgesagt|entfällt|(verlegt|verschoben) auf/i.test(status)) return;
 
-    // JSON-LD zeigt nur die nächsten ~25 Termine, aber mit echten Preisen;
-    // die Teaser-Liste zeigt alle, aber nie einen Preis. Teaser bleiben die
-    // primäre, vollständige Liste; JSON-LD wird nur zur Preis-Anreicherung
-    // per URL-Abgleich genutzt (Fallback auf JSON-LD als Event-Liste nur,
-    // falls die Teaser-Seite mal leer zurückkommt).
-    const teaserEvents = extractInMuenchenTeasers($, MUFFATWERK_URL);
-    const priceByUrl = extractJsonLdPricesByUrl($);
-    const events = teaserEvents.length ? teaserEvents : extractJsonLdEvents($);
+    // Das Datum im Link ist das verlässliche (mit Jahr). Nennt die Kachel
+    // mehrere Tage ("12.01.27 & 13.01.27"), sind das einzelne Vorstellungen.
+    const listed = [...tile.find('.date').text().matchAll(/(\d{2})\.(\d{2})\.(\d{2})(?!\d)/g)].map((d) => `20${d[3]}-${d[2]}-${d[1]}`);
+    const dates = listed.length > 1 ? [...new Set(listed)] : [match[2]];
 
-    for (const ev of events) {
-      let start_date: string | null = null;
-      let start_time: string | null = null;
-      if (ev.startDate) {
-        const d = new Date(ev.startDate);
-        if (!isNaN(d.getTime())) {
-          start_date = d.toISOString().slice(0, 10);
-          start_time = d.toISOString().slice(11, 16);
-        } else {
-          start_date = parseGermanDate(ev.startDate);
-          const timeMatch = ev.startDate.match(/(\d{1,2}):(\d{2})\s*Uhr/);
-          if (timeMatch) start_time = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
-        }
-      }
-      if (!ev.name || !start_date || start_date < today) continue;
-
-      const eventUrl = ev.url ?? MUFFATWERK_URL;
-      const sourceId = buildStableSourceId('muffatwerk', String(eventUrl), start_date);
-      const coords = await getCoordinates(supabase, 'Muffatwerk', MUFFATWERK_ADDRESS, 'München');
-      const price_info = priceByUrl.get(String(eventUrl)) ?? (await checkInMuenchenFreeEntry(eventUrl));
-
-      collected.push({
-        source_id: sourceId,
-        title: ev.name,
-        description: ev.description,
-        category: 'Kultur',
-        subcategory: null,
-        start_date,
-        start_time,
-        location_name: 'Muffatwerk',
-        address: MUFFATWERK_ADDRESS,
-        city: 'München',
-        organizer: ev.organizer ?? 'Muffatwerk',
-        source_url: eventUrl,
-        image_url: ev.image,
-        price_info,
-        latitude: coords?.latitude ?? null,
-        longitude: coords?.longitude ?? null,
+    const details = tile.find('.hover-in a.entry-data.center').first();
+    const place = squish(details.text()).match(/Ort:\s*(.+?)\s*—/)?.[1] ?? 'Muffatwerk';
+    const own = /muffat|ampere|studio/i.test(place);
+    const image = tile.find('img.entry-picture').attr('src');
+    for (const date of dates) {
+      if (date < today) continue;
+      events.push({
+        source_id: `muffatwerk-${match[1]}${date === match[2] ? '' : `-${date}`}`,
+        title,
+        description: null,
+        category: categoryFor(squish(tile.find('.circle').text())),
+        start_date: date,
+        start_time: tile.find('time').first().attr('datetime')?.match(/^\d{2}:\d{2}$/)?.[0] ?? null,
+        end_date: null,
+        location_name: place,
+        address: own ? ADDRESS : null,
+        organizer: 'Muffatwerk',
+        source_url: new URL(href, BASE_URL).toString(),
+        image_url: image ? new URL(image, BASE_URL).toString() : null,
+        price_info: null,
+        sold_out: /ausverkauft/i.test(status) ? true : null,
       });
     }
-  } catch (err) {
-    console.warn('[muffatwerk] error', err);
-  }
+  });
+  return events;
+}
 
-  if (collected.length === 0) { console.log('[muffatwerk] no events parsed'); return; }
-  console.log('[muffatwerk] upserting', collected.length, 'events');
-  const { error } = await supabase.from('events').upsert(dedupeBySourceId(collected), { onConflict: 'source_id' });
-  if (error) console.error('[muffatwerk] upsert error', error);
+export async function collect(): Promise<VenueEvent[]> {
+  return parseProgram(await fetchText(PROGRAM_URL), berlinToday());
+}
+
+export async function run() {
+  await saveEvents('muffatwerk', await collect());
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) run().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });

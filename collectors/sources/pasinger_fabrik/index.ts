@@ -1,96 +1,104 @@
-import fetch from 'node-fetch';
-import * as cheerio from 'cheerio';
-import { createClient } from '@supabase/supabase-js';
+import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
-import { getCoordinates } from '../../core/geocode';
-import { extractJsonLdEvents, extractJsonLdPricesByUrl, extractInMuenchenTeasers, parseGermanDate, checkInMuenchenFreeEntry, buildStableSourceId, dedupeBySourceId } from '../../core/scrape';
+import { berlinToday } from '../../core/timezone';
+import { fetchText, htmlToText, pause, saveEvents, type VenueEvent } from '../../core/venueSite';
 
-// Pasinger Fabrik hat keine eigene scrapbare Programmseite; die
-// in-muenchen.de-Locationseite listet dieselben Termine serverseitig
-// gerendert (26 Events bei Verifikation, Stand 2026-07).
-const PASINGER_FABRIK_URL = 'https://www.in-muenchen.de/locations/pasinger-fabrik.html';
-const PASINGER_FABRIK_ADDRESS = 'August-Exter-Straße 1, 81245 München';
+// Öffentliche Kalender-Schnittstelle der Pasinger Fabrik (WordPress-Plugin
+// "The Events Calendar") — ersetzt seit 2027-01 die in-muenchen.de-Seite
+// (403 seit 2026-12-16).
+const API_URL = 'https://pasinger-fabrik.de/wp-json/tribe/events/v1/events';
+const ADDRESS = 'August-Exter-Str. 1, 81245 München';
+const HORIZON_DAYS = 120;
+const MAX_PAGES = 15;
+
+export interface ApiEvent {
+  id: number;
+  title: string;
+  url: string;
+  start_date: string; // "2027-01-02 15:00:00", Berliner Wandzeit
+  end_date: string;
+  all_day?: boolean;
+  cost?: string;
+  image?: { url?: string } | false;
+  venue?: { venue?: string; address?: string; zip?: string; city?: string } | [];
+  categories?: { slug: string }[];
+}
+
+function categoryFor(slugs: string[]): string {
+  const has = (pattern: RegExp) => slugs.some((s) => pattern.test(s));
+  if (has(/^ausstellung/)) return 'Ausstellungen';
+  if (has(/kinder|familie/)) return 'Familie & Kinder';
+  if (has(/kabarett|comedy/)) return 'Comedy & Kabarett';
+  if (has(/theater|oper|musical|tanz/)) return 'Theater';
+  if (has(/musik|konzert|jazz|klassik/)) return 'Konzerte';
+  if (has(/kurs|workshop/)) return 'Workshops';
+  return 'Kultur';
+}
+
+export function toEvents(items: ApiEvent[], today: string): VenueEvent[] {
+  const events = new Map<string, VenueEvent>();
+  for (const item of items) {
+    const slugs = (item.categories ?? []).map((c) => c.slug);
+    const title = htmlToText(item.title);
+    const startDate = item.start_date.slice(0, 10);
+    if (!title || startDate < today || /abgesagt|entfällt/i.test(title)) continue;
+    const isExhibition = slugs.some((s) => s.startsWith('ausstellung'));
+    // Mehrwöchige Kurse (Yoga, Rückbildung) bucht man als Ganzes — kein
+    // Veranstaltungstermin.
+    if (!isExhibition && (slugs.includes('familienbildung') || item.end_date.slice(0, 10) > addDays(startDate, 1))) continue;
+
+    const venue = Array.isArray(item.venue) ? undefined : item.venue;
+    const room = venue?.venue ? htmlToText(venue.venue) : null;
+    const elsewhere = Boolean(venue?.address && !/august-exter/i.test(venue.address));
+    const cost = item.cost ? htmlToText(item.cost) : '';
+    const event: VenueEvent = {
+      // Ausstellungen haben einen Eintrag pro Öffnungstag -> eine Zeile mit
+      // Zeitraum, deren ID kein (wanderndes) Datum enthält.
+      source_id: isExhibition
+        ? `pasinger-fabrik-ausstellung-${createHash('md5').update(title.toLowerCase()).digest('hex').slice(0, 16)}`
+        : `pasinger-fabrik-${item.id}`,
+      title,
+      description: null,
+      category: categoryFor(slugs),
+      start_date: startDate,
+      start_time: item.all_day ? null : item.start_date.slice(11, 16),
+      end_date: null,
+      location_name: elsewhere && room ? room : room ? `Pasinger Fabrik, ${room}` : 'Pasinger Fabrik',
+      address: elsewhere ? [venue!.address, [venue!.zip, venue!.city].filter(Boolean).join(' ')].filter(Boolean).join(', ') : ADDRESS,
+      organizer: 'Pasinger Fabrik',
+      source_url: item.url,
+      image_url: (item.image && item.image.url) || null,
+      price_info: /^(kostenlos|frei|0)/i.test(cost) ? 'Kostenlos' : cost || null,
+      sold_out: null,
+    };
+    const existing = events.get(event.source_id);
+    if (!existing) { events.set(event.source_id, event); continue; }
+    const first = event.start_date < existing.start_date ? event : existing;
+    const last = [event.start_date, existing.start_date, existing.end_date ?? ''].sort().at(-1)!;
+    events.set(event.source_id, { ...first, end_date: last > first.start_date ? last : null });
+  }
+  return [...events.values()];
+}
+
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+export async function collect(): Promise<VenueEvent[]> {
+  const today = berlinToday();
+  const items: ApiEvent[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const query = new URLSearchParams({ per_page: '50', page: String(page), start_date: today, end_date: addDays(today, HORIZON_DAYS) });
+    const data = JSON.parse(await fetchText(`${API_URL}?${query}`)) as { events: ApiEvent[]; total_pages: number };
+    items.push(...data.events);
+    if (page >= data.total_pages) break;
+    await pause(1500);
+  }
+  return toEvents(items, today);
+}
 
 export async function run() {
-  console.log('[pasinger_fabrik] starting');
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !supabaseKey) { console.log('[pasinger_fabrik] missing supabase envs — skipping'); return; }
-  const supabase = createClient(supabaseUrl, supabaseKey);
-
-  const collected: any[] = [];
-  const today = new Date().toISOString().slice(0, 10);
-
-  try {
-    console.log('[pasinger_fabrik] fetching', PASINGER_FABRIK_URL);
-    const res = await fetch(PASINGER_FABRIK_URL, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
-      },
-    });
-    if (!res.ok) { console.warn('[pasinger_fabrik] fetch failed', res.status); return; }
-    const html = await res.text();
-    const $ = cheerio.load(html);
-
-    // JSON-LD zeigt nur die nächsten ~25 Termine, aber mit echten Preisen;
-    // die Teaser-Liste zeigt alle, aber nie einen Preis. Teaser bleiben die
-    // primäre, vollständige Liste; JSON-LD wird nur zur Preis-Anreicherung
-    // per URL-Abgleich genutzt (Fallback auf JSON-LD als Event-Liste nur,
-    // falls die Teaser-Seite mal leer zurückkommt).
-    const teaserEvents = extractInMuenchenTeasers($, PASINGER_FABRIK_URL);
-    const priceByUrl = extractJsonLdPricesByUrl($);
-    const events = teaserEvents.length ? teaserEvents : extractJsonLdEvents($);
-
-    for (const ev of events) {
-      let start_date: string | null = null;
-      let start_time: string | null = null;
-      if (ev.startDate) {
-        const d = new Date(ev.startDate);
-        if (!isNaN(d.getTime())) {
-          start_date = d.toISOString().slice(0, 10);
-          start_time = d.toISOString().slice(11, 16);
-        } else {
-          start_date = parseGermanDate(ev.startDate);
-          const timeMatch = ev.startDate.match(/(\d{1,2}):(\d{2})\s*Uhr/);
-          if (timeMatch) start_time = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
-        }
-      }
-      if (!ev.name || !start_date || start_date < today) continue;
-
-      const eventUrl = ev.url ?? PASINGER_FABRIK_URL;
-      const sourceId = buildStableSourceId('pasinger-fabrik', String(eventUrl), start_date);
-      const coords = await getCoordinates(supabase, 'Pasinger Fabrik', PASINGER_FABRIK_ADDRESS, 'München');
-      const price_info = priceByUrl.get(String(eventUrl)) ?? (await checkInMuenchenFreeEntry(eventUrl));
-
-      collected.push({
-        source_id: sourceId,
-        title: ev.name,
-        description: ev.description,
-        category: 'Kultur',
-        subcategory: null,
-        start_date,
-        start_time,
-        location_name: 'Pasinger Fabrik',
-        address: PASINGER_FABRIK_ADDRESS,
-        city: 'München',
-        organizer: ev.organizer ?? 'Pasinger Fabrik',
-        source_url: eventUrl,
-        image_url: ev.image,
-        price_info,
-        latitude: coords?.latitude ?? null,
-        longitude: coords?.longitude ?? null,
-      });
-    }
-  } catch (err) {
-    console.warn('[pasinger_fabrik] error', err);
-  }
-
-  if (collected.length === 0) { console.log('[pasinger_fabrik] no events parsed'); return; }
-  console.log('[pasinger_fabrik] upserting', collected.length, 'events');
-  const { error } = await supabase.from('events').upsert(dedupeBySourceId(collected), { onConflict: 'source_id' });
-  if (error) console.error('[pasinger_fabrik] upsert error', error);
+  await saveEvents('pasinger-fabrik', await collect());
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) run().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });
