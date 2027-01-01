@@ -158,8 +158,14 @@ export function normalizeEvent(hit: AlgoliaHit) {
 // (geprüft am Fürstenrieder Schlosskonzert 07.03.2027). Deshalb wird die
 // Seite selbst gefragt.
 const STALE_AFTER_DAYS = 2;
-const MAX_LINK_CHECKS = 200;
-const LINK_CHECK_SPACING_MS = 1000;
+// Erster Lauf (2027-01-01, 170 Seiten im Sekundentakt): 108 Seiten ohne
+// verwertbare Antwort, vermutlich Drosselung. Deshalb weniger und langsamer,
+// in zufälliger Reihenfolge (geprüfte intakte Termine bleiben in der Liste,
+// sonst kämen immer dieselben dran), und Abbruch, sobald nichts mehr
+// Brauchbares zurückkommt. Über einige Tage kommt so jeder Termin dran.
+const MAX_LINK_CHECKS = 60;
+const LINK_CHECK_SPACING_MS = 4000;
+const MAX_UNCLEAR_IN_A_ROW = 5;
 
 export function isGonePage(status: number | undefined, title: string | null): boolean {
   if (status === 404 || status === 410) return true;
@@ -171,7 +177,9 @@ type LinkState = 'ok' | 'gone' | 'unclear';
 async function checkLink(url: string): Promise<LinkState> {
   const { probe, title } = await fetchPageTitle(url, 200_000);
   if (isGonePage(probe.status, title)) return 'gone';
-  return probe.outcome === 'reachable' && title ? 'ok' : 'unclear';
+  if (probe.outcome === 'reachable' && title) return 'ok';
+  console.warn(`[muenchenticket] Seite unklar (${title === null && probe.outcome === 'reachable' ? 'kein Titel' : probe.reason}): ${url}`);
+  return 'unclear';
 }
 
 export async function removeDeadLinks(
@@ -198,19 +206,28 @@ export async function removeDeadLinks(
     .like('source_url', '%muenchenticket.de/event/%')
     .gte('start_date', berlinToday())
     .lt('source_checked_at', staleBefore)
-    .order('start_date', { ascending: true })
-    .limit(MAX_LINK_CHECKS);
+    .limit(1000);
   if (error) { console.warn('[muenchenticket] Veraltete Termine konnten nicht geladen werden', error); return 0; }
 
+  const candidates = (data ?? [])
+    .map((row) => ({ row, rank: Math.random() }))
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, MAX_LINK_CHECKS)
+    .map(({ row }) => row);
   const gone: string[] = [];
+  let checked = 0;
   let unclear = 0;
-  for (const row of data ?? []) {
+  let unclearInARow = 0;
+  for (const row of candidates) {
     await new Promise((resolve) => setTimeout(resolve, spacingMs));
     const state = await check(row.source_url as string);
+    checked++;
     if (state === 'gone') gone.push(row.id as string);
-    else if (state === 'unclear') unclear++;
+    if (state !== 'unclear') { unclearInARow = 0; continue; }
+    unclear++;
+    if (++unclearInARow >= MAX_UNCLEAR_IN_A_ROW) break;
   }
-  console.log(`[muenchenticket] ${data?.length ?? 0} nicht mehr gelistete Termine geprüft: ${gone.length} Links tot, ${unclear} unklar`);
+  console.log(`[muenchenticket] ${checked} von ${data?.length ?? 0} nicht mehr gelisteten Terminen geprüft: ${gone.length} Links tot, ${unclear} unklar`);
   // In Blöcken, damit die ID-Liste in die Request-URL passt.
   for (let i = 0; i < gone.length; i += 50) {
     const { error: deleteError } = await supabase.from('events').delete().in('id', gone.slice(i, i + 50));

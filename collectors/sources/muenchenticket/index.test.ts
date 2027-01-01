@@ -14,7 +14,7 @@ test('erkennt die Hinweisseite von München Ticket', () => {
 function fakeSupabase(rows: { id: string; title: string; source_url: string }[]) {
   const deleted: string[] = [];
   const query: any = {};
-  for (const method of ['select', 'or', 'like', 'gte', 'lt', 'order']) query[method] = () => query;
+  for (const method of ['select', 'or', 'like', 'gte', 'lt']) query[method] = () => query;
   query.limit = async () => ({ data: rows, error: null });
   query.delete = () => ({ in: async (_: string, ids: string[]) => { deleted.push(...ids); return { error: null }; } });
   return { client: { from: () => query } as any, deleted };
@@ -33,4 +33,11 @@ test('löscht nichts, wenn die Gegenprobe scheitert', async () => {
   const { client, deleted } = fakeSupabase(rows);
   assert.equal(await removeDeadLinks(client, ['gone', 'unclear'], check, 0), 0);
   assert.deepEqual(deleted, []);
+});
+
+test('bricht ab, wenn nur noch unklare Antworten kommen', async () => {
+  const { client } = fakeSupabase(Array.from({ length: 30 }, (_, i) => ({ id: String(i), title: '', source_url: 'unclear' })));
+  let calls = 0;
+  await removeDeadLinks(client, ['ok'], async (url) => { calls++; return check(url); }, 0);
+  assert.equal(calls, 6);
 });
