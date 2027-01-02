@@ -8,3 +8,7 @@ for(const[k,v]of Object.entries(c).sort((a,b)=>b[1].length-a[1].length))console.
 const circ=hits.filter(h=>h.event_object_id.startsWith('37450'));console.log('circus',circ.map(h=>new Date(h.date*1000).toISOString().slice(0,10)+':'+h.is_available+':'+h.free).join(' '));
 const un=hits.filter(h=>!h.is_available);const byV={};for(const h of un)(byV[h.venue.location]??=0,byV[h.venue.location]++);console.log('NEIN je Haus',JSON.stringify(Object.entries(byV).sort((a,b)=>b[1]-a[1]).slice(0,20)));
 console.log('IDS',un.map(h=>h.objectID).join(','));
+const z=hits.filter(h=>h.is_available===false&&h.free===0&&h.presale?.start<=now);
+console.log('ZERO',z.map(h=>h.objectID).join(','));
+console.log('ZLIST',[...new Set(z.map(h=>h.event.title.slice(0,45)+' @'+h.venue.location))].join(' ; '));
+console.log('BLOCK',hits.filter(h=>h.is_available===false&&h.free>0&&h.presale?.start<=now&&h.presale?.end>now).map(h=>h.objectID+':'+h.free).join(','));
