@@ -9,31 +9,18 @@ import { run as runLostweekend } from './sources/lostweekend/index.js';
 import { run as runMuenchenevent } from './sources/muenchenevent/index.js';
 import { run as runImportExport } from './sources/import_export/index.js';
 import { run as runMilla } from './sources/milla/index.js';
-import { run as runP1 } from './sources/p1/index.js';
-import { run as runMuenchenDe } from './sources/muenchen_de/index.js';
 import { run as runAuerDult } from './sources/auer_dult/index.js';
 import { run as runFlohmarktOlympiapark } from './sources/flohmarkt_olympiapark/index.js';
 import { run as runHofflohmarkt } from './sources/hofflohmarkt/index.js';
 import { run as runGlockenbachwerkstatt } from './sources/glockenbachwerkstatt/index.js';
 import { run as runFeierwerk } from './sources/feierwerk/index.js';
-import { run as runRoteSonne } from './sources/rote_sonne/index.js';
 import { run as runEventfabrik } from './sources/eventfabrik/index.js';
-import { run as runGasteigHp8 } from './sources/gasteig_hp8/index.js';
-import { run as runUnterDeck } from './sources/unter_deck/index.js';
 import { run as runBahnwaerterThiel } from './sources/bahnwaerter_thiel/index.js';
 import { run as runMinnaThiel } from './sources/minna_thiel/index.js';
 import { run as runBangbangConcerts } from './sources/bangbang_concerts/index.js';
 import { run as runKocherlball } from './sources/kocherlball/index.js';
-import { run as runVolkstheater } from './sources/volkstheater/index.js';
-import { run as runResidenztheater } from './sources/residenztheater/index.js';
-import { run as runLustspielhaus } from './sources/lustspielhaus/index.js';
-import { run as runFatCat } from './sources/fat_cat/index.js';
-import { run as runDeutschesTheater } from './sources/deutsches_theater/index.js';
-import { run as runGaertnerplatztheater } from './sources/gaertnerplatztheater/index.js';
-import { run as runKomoedieBayerischerHof } from './sources/komoedie_bayerischer_hof/index.js';
 import { run as runMuffatwerk } from './sources/muffatwerk/index.js';
 import { run as runPasingerFabrik } from './sources/pasinger_fabrik/index.js';
-import { run as runWerkhaus } from './sources/werkhaus/index.js';
 import { run as runOktoberfestEvents } from './sources/oktoberfest_events/index.js';
 import { run as runEintrittfreiMuenchen } from './sources/eintrittfrei_muenchen/index.js';
 import { run as runEventim } from './sources/eventim/index.js';
@@ -104,13 +91,14 @@ async function wait(ms: number) { return new Promise((r) => setTimeout(r, ms)); 
 // ebenfalls (403), gasteig.de und gaertnerplatztheater.de laden ihr Programm
 // per JavaScript nach. Prüfen ohne Datenbank: npm run check-venue-sites.
 //
-// in-muenchen.de-basierte Quellen (p1, muenchen-de, feierwerk, …): liefen
-// Ende Juli fast alle mit 0 Events. Ein damals vermuteter IP-Block gegen
-// GitHub Actions war es nicht — Ursache war eine source_id-Kollision
-// (behoben in Commit 0ce1404, siehe buildStableSourceId in core/scrape.ts).
-// Seit 2026-07-29 schreiben alle täglich (Stand 2026-09-30 per Live-Abruf
-// geprüft). Quellen mit gemeinsamem host-Tag bekommen trotzdem eine längere
-// Pause zueinander (4s statt 750ms), um den Host nicht per Burst zu treffen.
+// Deaktiviert 2027-01-02, weil sie nur in-muenchen.de lesen und seit der
+// Sperre nichts mehr liefern (der Lauf galt dadurch täglich als Fehler):
+// p1, muenchen-de, rote-sonne, gasteig-hp8, unter-deck, volkstheater,
+// residenztheater, lustspielhaus, fat-cat, deutsches-theater,
+// gaertnerplatztheater, komoedie-bayerischer-hof, werkhaus. Die Quelldateien
+// bleiben liegen, falls die Sperre endet. Einzeln prüfen: npm run <quelle>.
+// Quellen mit gemeinsamem host-Tag bekommen eine längere Pause zueinander
+// (4s statt 750ms).
 // muenchen-stadtportal (2026-08): offizielles Stadtportal muenchen.de, NICHT
 // dasselbe wie die vielen in-muenchen.de-basierten Quellen unten (privates
 // Magazin). Eigene stadtweite Veranstaltungsdatenbank mit echtem schema.org-
@@ -195,26 +183,10 @@ const sources: Source[] = [
   { name: 'muffatwerk', run: runMuffatwerk },
   { name: 'pasinger-fabrik', run: runPasingerFabrik },
   { name: 'eventfabrik', run: runEventfabrik },
-  // Alle folgenden nutzen dieselbe verifizierte in-muenchen.de-Locationseiten-
-  // Extraktion wie p1/muenchen-de (extractInMuenchenTeasers) — eigene
-  // Programmseiten der Venues sind JS-gerendert oder nicht scrapbar.
-  { name: 'p1', run: runP1, host: 'in-muenchen.de' },
-  { name: 'muenchen-de', run: runMuenchenDe, host: 'in-muenchen.de' },
-  { name: 'rote-sonne', run: runRoteSonne, host: 'in-muenchen.de' },
-  { name: 'gasteig-hp8', run: runGasteigHp8, host: 'in-muenchen.de' },
-  { name: 'unter-deck', run: runUnterDeck, host: 'in-muenchen.de' },
   { name: 'bahnwaerter-thiel', run: runBahnwaerterThiel },
   { name: 'minna-thiel', run: runMinnaThiel },
   { name: 'bangbang-concerts', run: runBangbangConcerts },
   { name: 'kocherlball', run: runKocherlball, seasonal: true },
-  { name: 'volkstheater', run: runVolkstheater, host: 'in-muenchen.de' },
-  { name: 'residenztheater', run: runResidenztheater, host: 'in-muenchen.de' },
-  { name: 'lustspielhaus', run: runLustspielhaus, host: 'in-muenchen.de' },
-  { name: 'fat-cat', run: runFatCat, host: 'in-muenchen.de' },
-  { name: 'deutsches-theater', run: runDeutschesTheater, host: 'in-muenchen.de' },
-  { name: 'gaertnerplatztheater', run: runGaertnerplatztheater, host: 'in-muenchen.de' },
-  { name: 'komoedie-bayerischer-hof', run: runKomoedieBayerischerHof, host: 'in-muenchen.de' },
-  { name: 'werkhaus', run: runWerkhaus, host: 'in-muenchen.de' },
 ];
 
 const DEFAULT_TIMEOUT_MIN = 15;

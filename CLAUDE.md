@@ -168,6 +168,7 @@ shows disappear from München Ticket's search while their page still works.
 page itself (after a control check) before deleting.
 
 in-muenchen.de blocks GitHub (403 since 2026-12-16) — don't work around it.
+The 13 sources that only read it are out of `collect-all.ts` since 2027-01-02.
 `feierwerk`, `muffatwerk`, `pasinger_fabrik` and `eventfabrik` (TonHalle,
 Technikum) read the venues' own sites via `core/venueSite.ts`: `collect()`
 only reads, `saveEvents()` writes, so `npm run check-venue-sites` tests them
